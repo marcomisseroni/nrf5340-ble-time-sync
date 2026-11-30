@@ -13,10 +13,16 @@ int main(void)
 	char role;
 	int err = imu_init();
 	if(err) {
-		printk("Error initializing the IMU.\n");
+		printk("Error initializing the IMU: %d\n", err);
 		return 1;
 	}
 
+	err = led_init();
+	if(err) {
+		printk("Error initializing the RGB led controller: %d\n", err);
+		return 1;
+	}
+	
 	printk("Starting connection time sync sample.\n");
 	printk("Choose device role - type c (central) or p (peripheral): ");
 

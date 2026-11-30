@@ -1,3 +1,7 @@
+&led0 {
+	gpios = <&gpio0 22 GPIO_ACTIVE_HIGH>;
+};
+
 &led1 {
 	gpios = <&gpio1 0 GPIO_ACTIVE_HIGH>;
 };
@@ -25,6 +29,10 @@
 		//fifo-watermark = (int);
 		//accel-fifo-batch-rate = (int);
 		//temp-fifo-batch-rate = (int);
+	};
+
+	rgb_led: rgb_led_ctrl@53 {
+		reg = <0x53>;
 	};
 };
 

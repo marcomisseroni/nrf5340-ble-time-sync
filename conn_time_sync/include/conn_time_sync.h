@@ -202,6 +202,32 @@ void dataset_rec_schedule(k_timeout_t delay, uint64_t duration_s);
  */
 uint64_t local_to_central_ns(uint64_t local_ns);
 
+/** @brief Initialize the RGB led controller (IS31FL3194).
+ *
+ * @return 0 on success.
+ * @return Negative error code from the I2C API if a register access fails or if it fails to configure the led enable gpio as output and initilize it in high state.
+ * @return 1 if the I2C bus is not ready, WHO_AM_I does not match, or the led enable gpio is not ready.
+ */
+int led_init(void);
+
+/** @brief Turn on the RGB led (OUT1 at full current level).
+ *
+ * Must be called after led_init(). Uses I2C, so it must not be called from an ISR.
+ *
+ * @return 0 on success.
+ * @return Negative error code from the I2C API if a register write fails.
+ */
+int led_on(void);
+
+/** @brief Turn off the RGB led (OUT1 current level set to 0).
+ *
+ * Must be called after led_init(). Uses I2C, so it must not be called from an ISR.
+ *
+ * @return 0 on success.
+ * @return Negative error code from the I2C API if a register write fails.
+ */
+int led_off(void);
+
 #endif
 
 /**

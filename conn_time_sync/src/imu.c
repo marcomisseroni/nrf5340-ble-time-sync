@@ -118,6 +118,10 @@ static void read_fifo(struct k_work *work) {
             if(err) printk("Failed to disable the interrupt on pin %d. Error: %d\n", int1_gpio.pin, err);
             printk("-------------------------------Recording completed-------------------------------\n");
             printk("Recorded samples: %u\n", saved_samples);
+            err = led_off();
+            if(err) {
+                printk("Error turning the LED off: %d\n", err);
+            }
             return;
         }
     }
@@ -376,7 +380,10 @@ static void dataset_rec(uint64_t duration)
         printk("Error: %d\n", err);
         return;
     }
-
+    err = led_on();
+    if(err) {
+        printk("Error turning on the LED: %d\n", err);
+    }
     return;
 }
 
