@@ -26,8 +26,8 @@ def init() -> argparse.Namespace:
     if(len(files) < 2):
         raise RuntimeError("Not enough files, at least 2 files are required")
 
-    if1 = files[2]
-    if2 = files[3]
+    if1 = files[0]
+    if2 = files[1]
     parser = argparse.ArgumentParser(description="Compute the speed of the vibration waves in the ground.")
     parser.add_argument("--if1", default=if1, type=Path, help="Input file 1")
     parser.add_argument("--if2", default=if2, type=Path, help="Input file 2")
@@ -78,41 +78,62 @@ def compute_wavelet_t(fs: float, data: np.ndarray) -> tuple[np.ndarray, np.ndarr
     Calculation of the wavelet transform.
     """
     freq = np.geomspace(LOW_CUTOFF, HIGH_CUTOFF, N_SCALES)
-    scales = pywt.central_frequency('mexh') * fs / freq
-    coefs, f = pywt.cwt(data, scales, 'mexh', sampling_period=1/fs, method='fft', axis=-1)
+    scales = pywt.central_frequency('cmor1.5-1.0') * fs / freq
+    coefs, f = pywt.cwt(data, scales, 'cmor1.5-1.0', sampling_period=1/fs, method='fft', axis=-1)
     return coefs, f
 
-def acc_interp(acc_z1: np.ndarray, acc_z2: np.ndarray, ts1: np.ndarray, ts2: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def acc_interp(acc_y1: np.ndarray, acc_y2: np.ndarray, ts1: np.ndarray, ts2: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     To compute the cross-correlation the 2 signals must have the same sampling frequency so we extract 
-    from acc_z1 all the common samples with acc_z2 and then we interpolate the samples of acc_z2 using as
-    timestamps vector the timestamps of acc_z1. Since we need it for the cross-correlation we can interpolate
-    acc_z2 before computing the wavelet transform so we have just 1 vector of scales.
+    from acc_y1 all the common samples with acc_y2 and then we interpolate the samples of acc_y2 using as
+    timestamps vector the timestamps of acc_y1. Since we need it for the cross-correlation we can interpolate
+    acc_y2 before computing the wavelet transform so we have just 1 vector of scales.
     """
-    acc_z1 = (acc_z1 - np.mean(acc_z1)) * 0.061 * 1e-3  # Subtract mean and convert in g
-    acc_z2 = (acc_z2 - np.mean(acc_z2)) * 0.061 * 1e-3    
+    acc_y1 = (acc_y1 - np.mean(acc_y1)) * 0.061 * 1e-3  # Subtract mean and convert in g
+    acc_y2 = (acc_y2 - np.mean(acc_y2)) * 0.061 * 1e-3    
     start = max(ts1[0], ts2[0])
     end = min(ts1[-1], ts2[-1])
     start_idx = [i for i, x in enumerate(ts1) if x >= start][0]
     end_idx = [i for i, x in enumerate(ts1) if x <= end][-1]
-    acc_z1 = acc_z1[start_idx:end_idx + 1]
+    acc_y1 = acc_y1[start_idx:end_idx + 1]
     ts1 = ts1[start_idx:end_idx + 1]
-    acc_z2_curve = CubicSpline(ts2, acc_z2)
-    acc_z2 = acc_z2_curve(ts1)
-    return acc_z1, acc_z2, ts1
+    acc_y2_curve = CubicSpline(ts2, acc_y2)
+    acc_y2 = acc_y2_curve(ts1)
+    return acc_y1, acc_y2, ts1
 
-def find_step(acc_z1: np.ndarray, acc_z2: np.ndarray, ts1: np.ndarray, fs: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def find_step(acc_y1: np.ndarray, acc_y2: np.ndarray, ts1: np.ndarray, fs: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Find a step in both recordings to compute the wavelet transform only on that window.
     """
     margin = int(0.1 * fs)
-    max_idx = np.argmax(abs(acc_z1[margin:-margin])) + margin
+    max_idx = np.argmax(abs(acc_y1[margin:-margin])) + margin
     pre_margin = int(0.02 * fs)
     post_margin = int(0.04 * fs)
-    window1 = acc_z1[max_idx - pre_margin : max_idx + post_margin + 1]
-    window2 = acc_z2[max_idx - pre_margin : max_idx + post_margin + 1]
+    window1 = acc_y1[max_idx - pre_margin : max_idx + post_margin + 1]
+    window2 = acc_y2[max_idx - pre_margin : max_idx + post_margin + 1]
     ts_step = ts1[max_idx - pre_margin : max_idx + post_margin + 1]
     return window1, window2, ts_step
+
+def plot_wavelet(coefs1: np.ndarray, coefs2: np.ndarray, ts_step: np.ndarray, freq: np.ndarray) -> None:
+    """
+    Scalograms of the two step windows, in the same style as the spectrogram in plots.py:
+    rows = sensor 1, sensor 2 (shared time axis, so the delay between them is visible), colour = |CWT coefficient| in dB (20 * log10), viridis.
+    Same colour scale in both panels (5th to 99.9th percentile of all values), so they can be compared directly.
+    The figure is shown by the plt.show() in plot_vel (or in the error branch of main).
+    """
+    t_ms = (ts_step - ts_step[0]) * 1e-6
+    dbs = [20 * np.log10(np.abs(c) + 1e-20) for c in (coefs1, coefs2)]   # + 1e-20 avoids log10(0)
+    all_db = np.concatenate([db.ravel() for db in dbs])
+    vmin, vmax = np.percentile(all_db, 5), np.percentile(all_db, 99.9)
+
+    fig, axs = plt.subplots(2, 1, figsize=(14, 8), sharex=True, sharey=True)
+    for ax, db, name in zip(axs, dbs, ("sensor 1 (if1)", "sensor 2 (if2, interpolated)")):
+        mesh = ax.pcolormesh(t_ms, freq, db, shading="nearest", vmin=vmin, vmax=vmax, cmap="viridis")
+        ax.set_title(name, fontsize=9)
+        ax.set_ylabel("frequency [Hz]")
+    axs[-1].set_xlabel("time from window start [ms]")
+    fig.colorbar(mesh, ax=axs, label="|CWT coefficient| [dB]")
+    fig.suptitle(f"Wavelet transform (cmor1.5-1.0, {N_SCALES} scales, {LOW_CUTOFF}-{HIGH_CUTOFF} Hz)")
 
 def plot_vel(window1: np.ndarray, window2: np.ndarray, ts_step: np.ndarray,
              freq: np.ndarray, vel_vec: np.ndarray) -> None:
@@ -125,7 +146,7 @@ def plot_vel(window1: np.ndarray, window2: np.ndarray, ts_step: np.ndarray,
     ax_sig.plot(t_ms, window1 * 1e3, label="sensor 1 (if1)")
     ax_sig.plot(t_ms, window2 * 1e3, label="sensor 2 (if2, interpolated)")
     ax_sig.set_xlabel("time from window start [ms]")
-    ax_sig.set_ylabel("acceleration Z [mg]")
+    ax_sig.set_ylabel("acceleration Y [mg]")
     ax_sig.set_title("Step window")
     ax_sig.legend()
     ax_sig.grid(True)
@@ -157,30 +178,35 @@ def main() -> None:
     ts1 = timestamp_interp(np.float64(data1["timestamp"]), acc1)
     acc2 = data2["acc"]
     ts2 = timestamp_interp(np.float64(data2["timestamp"]), acc2)
-    acc_z1 = acc1[:, 2]
-    acc_z2 = acc2[:, 2]
-    acc_z1, acc_z2, ts1 = acc_interp(acc_z1, acc_z2, ts1, ts2)
+    acc_y1 = acc1[:, 1]
+    acc_y2 = acc2[:, 1]
+    acc_y1, acc_y2, ts1 = acc_interp(acc_y1, acc_y2, ts1, ts2)
     T = np.mean(np.diff(ts1))
     fs = 1e9 / T
-    window1, window2, ts_step = find_step(acc_z1, acc_z2, ts1, fs)
+    window1, window2, ts_step = find_step(acc_y1, acc_y2, ts1, fs)
     coefs_wv_w1, f1 = compute_wavelet_t(fs, window1)
     coefs_wv_w2, _ = compute_wavelet_t(fs, window2)
+    plot_wavelet(coefs_wv_w1, coefs_wv_w2, ts_step, f1)
 
     time_lags = np.zeros(N_SCALES)
     distance = float(read_distance(args))
-    max_lag = distance / V_MIN * fs
+    max_lag = distance / V_MIN
 
     for i in range(N_SCALES):
-        cc = signal.correlate(coefs_wv_w1[i, :], coefs_wv_w2[i, :], mode="full")         
+        w1 = abs(coefs_wv_w1[i, :]) - np.mean(abs(coefs_wv_w1[i, :]), axis=-1)
+        w2 = abs(coefs_wv_w2[i, :]) - np.mean(abs(coefs_wv_w2[i, :]), axis=-1)
+        cc = signal.correlate(w1, w2, mode="full")         
         corr_lags = signal.correlation_lags(len(coefs_wv_w1[i, :]), len(coefs_wv_w2[i, :]), mode="full")
-        mask = abs(corr_lags) < max_lag
+        mask = abs(corr_lags) / fs < max_lag    # corr_lags in samples, max_lag in seconds
         cc = cc[mask]
-        corr_lags = corr_lags[mask] 
-        time_lags[i] = corr_lags[np.argmax(cc)] / fs
+        corr_lags = corr_lags[mask]
+        if(np.argmax(cc) != 0 and np.argmax(cc) != len(cc) - 1):
+            time_lags[i] = corr_lags[np.argmax(cc)] / fs
+        else:
+            time_lags[i] = np.nan
 
-    if(np.any(time_lags == 0)):
-        print("Error: time lags contains zeros, velocity cannot be computed (division by 0)")
-        return
+    time_lags[time_lags >= 0] = np.nan     # correlate(w1, w2): S2 later than S1 gives a negative lag
+
     vel_vec = distance / abs(time_lags)
     print_vel(f1, time_lags, vel_vec, distance)
     plot_vel(window1, window2, ts_step, f1, vel_vec)

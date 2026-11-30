@@ -27,7 +27,7 @@
 #define BYTE_PER_WORD 7
 #define BUF_DIM (BUF_WORDS * BYTE_PER_WORD)
 #define ODR_HZ 7680
-#define REC_SAMPLES (5 * ODR_HZ)
+#define REC_SAMPLES (REC_DURATION_S * ODR_HZ)
 #define MARGIN 10 // Margin to add to REC_TS_DIM
 #define REC_TS_DIM (REC_SAMPLES / 128 + MARGIN) // We get 1 timestamp every time the interrupt on INT1 is raised, so one every 128 sample (set in the registres)
 

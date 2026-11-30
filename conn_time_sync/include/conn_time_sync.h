@@ -33,6 +33,10 @@
 #define BT_UUID_TIMED_ACTION_CHAR \
 	BT_UUID_DECLARE_128(BT_UUID_TIMED_ACTION_CHAR_VAL)
 
+// Countdown time to start the dataset collection and duration of the dataset collection
+#define COUNTDOWN_TIME_MS 30000
+#define REC_DURATION_S 8 
+
 /** @brief Start central demo. */
 void central_start(void);
 
