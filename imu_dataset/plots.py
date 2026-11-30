@@ -4,7 +4,7 @@ import numpy as np
 
 from pathlib import Path
 
-DATA_DIR = Path(__file__).resolve().parent / "data"
+DATA_DIR = Path(__file__).resolve().parent / "data" / "raw"
 
 COUNTER_BDR = 128                  # samples between two timestamps, must match COUNTER_BDR_REG2 in conn_time_sync/src/imu.c
 SENSITIVITY_G_PER_LSB = 0.061e-3   # LSM6DSV16BX at +-2 g (datasheet: 0.061 mg/LSB)

@@ -9,7 +9,7 @@ from datetime import datetime
 
 ROOT = Path(__file__).resolve().parent.parent
 ELF_FILE_PATH = ROOT / "conn_time_sync" / "build" / "conn_time_sync" / "zephyr" / "zephyr.elf"
-OUTPUT_DIR = ROOT / "imu_dataset" / "data"
+OUTPUT_DIR = ROOT / "imu_dataset" / "data" / "raw"
 NM_PATH = Path("/home/m4rch0/ncs/toolchains/8285d8ad56/opt/zephyr-sdk/gnu/arm-zephyr-eabi/bin/arm-zephyr-eabi-nm")
 
 SHOW_PLOTS = True

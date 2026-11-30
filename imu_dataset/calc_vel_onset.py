@@ -1,6 +1,7 @@
 import numpy as np
 import argparse
 import warnings
+import yaml
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 
@@ -8,7 +9,7 @@ from scipy import signal
 
 import calc_vel as cv
 
-AXIS = 1                # 0 = X, 1 = Y, 2 = Z
+AXIS = 2                # 0 = X, 1 = Y, 2 = Z (Z: the only axis whose speed does not depend on the source direction)
 V_MIN = 210             # m/s, max lag = distance / V_MIN (about 12 ms at 2.5 m)
 R_MIN = 0.7             # minimum normalized envelope cross-correlation to accept a delay
 SEG_S = 0.3             # CWT computed on [peak - 300 ms, peak + 300 ms], so its edge effects stay outside the window
@@ -26,7 +27,7 @@ def init() -> argparse.Namespace:
     """
     Parses the arguments. Same defaults as calc_vel.py.
     """
-    files = sorted(cv.DATA_DIR.glob("*.npz"))
+    files = sorted(cv.RAW_DIR.glob("*.npz"))
     if(len(files) < 2):
         raise RuntimeError("Not enough files, at least 2 files are required")
     parser = argparse.ArgumentParser(description="Wave speed vs frequency from the envelope delay between 2 sensors, median over all steps.")
@@ -35,6 +36,7 @@ def init() -> argparse.Namespace:
     parser.add_argument("--odir", default=cv.SPEED_DIR, type=cv.Path, help="Output directory for the plot")
     args = parser.parse_args()
     args.odir.mkdir(parents=True, exist_ok=True)
+    return args
 
 
 def load(args: argparse.Namespace) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -143,14 +145,16 @@ def print_steps(ts: np.ndarray, peaks: np.ndarray, y1: np.ndarray, y2: np.ndarra
 def vel_table(freq: np.ndarray, med: np.ndarray, q25: np.ndarray, q75: np.ndarray, n_ok: np.ndarray,
               n_steps: int, vel: np.ndarray, distance: float) -> str:
     """
-    Table per scale: median delay over the accepted steps, its IQR, how many steps were accepted, speed.
+    Table per scale: median delay over the accepted steps, its IQR, how many steps were accepted, speed from the
+    median delay and its 25th / 75th percentile over the steps (v p25 = distance / delay p75, v p75 = distance / delay p25).
     Returned as a string, so it can be printed and saved to file.
     """
     lines = [f"distance = {distance} m, axis {'XYZ'[AXIS]}, {n_steps} steps",
-             f"{'freq [Hz]':>10} | {'delay [ms]':>10} | {'IQR [ms]':>8} | {'steps':>5} | {'speed [m/s]':>11}",
-             f"{'-' * 10}-+-{'-' * 10}-+-{'-' * 8}-+-{'-' * 5}-+-{'-' * 11}"]
+             f"{'freq [Hz]':>10} | {'delay [ms]':>10} | {'IQR [ms]':>8} | {'steps':>5} | {'speed [m/s]':>11} | {'v p25':>7} | {'v p75':>7}",
+             f"{'-' * 10}-+-{'-' * 10}-+-{'-' * 8}-+-{'-' * 5}-+-{'-' * 11}-+-{'-' * 7}-+-{'-' * 7}"]
     for f, d, a, b, n, v in zip(freq, med, q25, q75, n_ok, vel):
-        lines.append(f"{f:>10.1f} | {d * 1e3:>10.3f} | {(b - a) * 1e3:>8.3f} | {n:>2}/{n_steps:<2} | {v:>11.1f}")
+        lines.append(f"{f:>10.1f} | {d * 1e3:>10.3f} | {(b - a) * 1e3:>8.3f} | {n:>2}/{n_steps:<2} | {v:>11.1f}"
+                     f" | {distance / b:>7.1f} | {distance / a:>7.1f}")
     return "\n".join(lines)
 
 
@@ -209,6 +213,37 @@ def plot_vel(freq: np.ndarray, delays: np.ndarray, med: np.ndarray, q25: np.ndar
     plt.show()
 
 
+def save_vel_yaml(path: cv.Path, args: argparse.Namespace, freq: np.ndarray, med: np.ndarray, q25: np.ndarray,
+                  q75: np.ndarray, n_ok: np.ndarray, n_steps: int, distance: float) -> None:
+    """
+    Speed per scale in a YAML file readable by code (e.g. by the simulator), one list per quantity, same order as freq_hz:
+    - v_med: speed from the median delay over the accepted steps
+    - v_p25, v_p75: 25th and 75th percentile of the speed over the steps (v = distance / delay, so v_p25 comes from
+      the 75th percentile of the delay and v_p75 from the 25th): range of the speed grid of the simulator
+    - n_ok: number of steps accepted on that scale; valid: n_ok >= half of the steps (same rule as the plot)
+    Scales with no accepted step are .nan (read back as float nan by yaml.safe_load).
+    """
+    def to_list(x: np.ndarray) -> list[float]:
+        return [round(float(v), 1) for v in x]
+
+    data = {
+        "s1": args.if1.name,
+        "s2": args.if2.name,
+        "axis": "XYZ"[AXIS],
+        "distance_m": distance,
+        "n_steps": n_steps,
+        "r_min": R_MIN,
+        "freq_hz": to_list(freq),
+        "v_med": to_list(distance / med),
+        "v_p25": to_list(distance / q75),
+        "v_p75": to_list(distance / q25),
+        "n_ok": [int(n) for n in n_ok],
+        "valid": [bool(n >= np.ceil(n_steps / 2)) for n in n_ok],
+    }
+    with open(path, "w") as f:
+        yaml.safe_dump(data, f, sort_keys=False, default_flow_style=None, width=1000)
+
+
 def main() -> None:
     args = init()
     distance = float(cv.read_distance(args))
@@ -242,6 +277,10 @@ def main() -> None:
     with open(tpath, "w") as f:
         f.write(f"{header}\n\n{t_band}\n\n{t_vel}\n")
     print(f"\ntable saved to {tpath}")
+
+    ypath = args.odir / f"{args.if1.stem}_vel_{'xyz'[AXIS]}.yaml"
+    save_vel_yaml(ypath, args, freq, med, q25, q75, n_ok, len(peaks), distance)
+    print(f"speed per scale saved to {ypath}")
 
     opath = args.odir / f"{args.if1.stem}_vel_{'xyz'[AXIS]}.png"
     plot_vel(freq, delays, med, q25, q75, n_ok, distance,

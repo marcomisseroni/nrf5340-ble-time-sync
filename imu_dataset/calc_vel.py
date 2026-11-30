@@ -10,6 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "imu_dataset" / "data"
+RAW_DIR = DATA_DIR / "raw"          # recordings downloaded by download.py (.npz + .yaml)
+WAV_DIR = DATA_DIR / "wav"          # single steps for the simulator, written by generate_wav.py
 SPEED_DIR = DATA_DIR / "speed"
 
 LOW_CUTOFF = 150    # Low cutoff must account for the relative dim of wavelt and window, if the wavelet * scale is too big respect to the window the estimate is bad
@@ -21,7 +23,7 @@ def init() -> argparse.Namespace:
     """
     Parses the arguments.
     """
-    files = sorted(DATA_DIR.glob("*.npz"))
+    files = sorted(RAW_DIR.glob("*.npz"))
 
     if(len(files) < 2):
         raise RuntimeError("Not enough files, at least 2 files are required")
