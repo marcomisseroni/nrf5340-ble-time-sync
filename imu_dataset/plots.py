@@ -4,6 +4,8 @@ import numpy as np
 
 from pathlib import Path
 
+import calc_vel_onset as cvo        # step detection (find_steps) and step window (PRE_S, POST_S)
+
 DATA_DIR = Path(__file__).resolve().parent / "data" / "raw"
 
 COUNTER_BDR = 128                  # samples between two timestamps, must match COUNTER_BDR_REG2 in conn_time_sync/src/imu.c
@@ -76,6 +78,46 @@ def cross_corr(a: np.ndarray, b: np.ndarray) -> tuple:
     return lags, r
 
 
+def psd_acf(x: np.ndarray, fs: float, window: bool = False) -> tuple:
+    """
+    One-sided PSD of x (mean removed) as the Fourier transform of its autocorrelation (Wiener-Khinchin).
+    - optional Hann window on x (for short segments, so the sharp cut at the edges does not spread energy)
+    - autocorrelation r[k] = sum_i xw[i + k] * xw[i], lags from -(N-1) to N-1 samples
+    - S(f) = sum_k r[k] * exp(-j 2 pi f k dt) / (fs * sum(w^2)), real because r is symmetric
+      (without window sum(w^2) = N, so r / N is the biased autocorrelation, which keeps the PSD >= 0)
+    - one-sided: the negative frequencies are folded onto the positive ones (x 2, not DC and Nyquist)
+    Returns (f, psd): f in Hz from 0 to fs / 2, psd in unit of x ^2 / Hz.
+    Without window the integral of psd over f is the variance of x.
+    """
+    x = x - x.mean()
+    n = len(x)
+    w = np.hanning(n) if window else np.ones(n)
+    nfft = 1 << (2 * n - 1).bit_length()                   # >= 2N - 1, so the FFT products do not wrap around
+    X = np.fft.rfft(w * x, nfft)
+    r = np.fft.irfft(X * np.conj(X), nfft)                 # r[k] for k >= 0 at index k, k < 0 at the end
+    psd = np.fft.rfft(r).real / (fs * np.sum(w ** 2))      # r is symmetric, so its transform is real
+    psd[1:-1] *= 2
+    f = np.fft.rfftfreq(nfft, 1 / fs)
+    return f, np.maximum(psd, 0)                           # rounding can give tiny negative values
+
+
+def step_psd(x: np.ndarray, fs: float, peaks: np.ndarray) -> tuple:
+    """
+    PSD of every step: x cut on [peak - cvo.PRE_S, peak + cvo.POST_S] (same window used for the speed
+    estimate in calc_vel_onset.py, so most of the reflections in the tail are left out), Hann window, psd_acf.
+    Averaging the steps reduces the scatter of the estimate: the std of one bin goes down by sqrt(number of steps).
+    Returns (f, psds, mean): psds = 2D array (steps x frequencies), mean = average over the steps.
+    """
+    pre = int(cvo.PRE_S * fs)
+    post = int(cvo.POST_S * fs)
+    psds = []
+    for p in peaks:
+        f, psd = psd_acf(x[p - pre : p + post + 1], fs, window=True)
+        psds.append(psd)
+    psds = np.array(psds)
+    return f, psds, psds.mean(axis=0)
+
+
 def main():
     pairs = list_pairs()
 
@@ -127,6 +169,47 @@ def main():
         ax.set_xlabel("time [s] (central clock, from the first sample)")
     fig.colorbar(mesh, ax=axs, label="ASD [dB re 1 ug/sqrt(Hz)]")
     fig.suptitle(f"Pair {args.index}: spectrogram ({SPEC_NPERSEG} samples per segment, hop {SPEC_STEP}, Hann)")
+
+    # PSD of the steps: every recording has its own steps (detected on its 3 axes with cvo.find_steps),
+    # one PSD per step (psd_acf on the step window), then the average over the steps.
+    # Left axis: PSD normalized to the total energy, linear, thin lines = single steps, thick line = average.
+    # Right axis: cumulative energy of the average in % (integral of the PSD from 0 to f divided by the total),
+    # so the frequency below which e.g. 90 % of the energy of a step lies can be read directly.
+    steps = []
+    for t, acc in ((t_a, acc_a), (t_b, acc_b)):
+        fs = 1 / np.mean(np.diff(t))
+        steps.append((fs, cvo.find_steps(acc, acc, fs)))
+    fig, axs = plt.subplots(3, 1, figsize=(12, 9), sharex=True)
+    for i, ax in enumerate(axs):
+        ax_cum = ax.twinx()
+        ymax = 0                    # y limit from the averages only: the single steps have higher, narrower peaks
+        for k, ((t, acc, path), (fs, peaks)) in enumerate(zip(((t_a, acc_a, path_a), (t_b, acc_b, path_b)), steps)):
+            if(len(peaks) == 0):
+                continue
+            f, psds, mean = step_psd(acc[:, i], fs, peaks)
+            df = f[1] - f[0]
+            # linear scale, every curve divided by its own total energy: % of the energy in 100 Hz around f.
+            # This shows how the energy is distributed over frequency (a dB scale makes it look flat) and
+            # makes A and B comparable even if B is much weaker. Area under each curve = 100 % * (total / 100 Hz).
+            dens = lambda x: 1e4 * x / (np.sum(x) * df)
+            for psd in psds:
+                ax.plot(f, dens(psd), color=f"C{k}", linewidth=0.3, alpha=0.3)
+            ymax = max(ymax, dens(mean).max())
+            ax.plot(f, dens(mean), color=f"C{k}", linewidth=1.5,
+                    label=f"{'A' if k == 0 else 'B'}: {path.stem}, {len(peaks)} steps")
+            cum = np.cumsum(mean)
+            ax_cum.plot(f, 100 * cum / cum[-1], color=f"C{k}", linewidth=1.2, linestyle="--")
+        ax.set_ylabel(f"{AXES[i]}: energy [% per 100 Hz]")
+        ax.set_ylim(0, 1.2 * ymax)
+        ax_cum.set_ylabel("cumulative energy [%]")
+        ax_cum.set_ylim(0, 100)
+        ax.grid(True)
+        ax_cum.legend(*ax.get_legend_handles_labels(), loc="upper right")     # on ax_cum, so it is drawn above the dashed lines
+    axs[-1].set_xlabel("frequency [Hz]")
+    fig.suptitle(f"Pair {args.index}: PSD of the steps (FFT of the autocorrelation, window "
+                 f"[-{cvo.PRE_S * 1e3:.0f}, +{cvo.POST_S * 1e3:.0f}] ms around the peak, Hann), "
+                 f"average over the steps (thick) and cumulative energy (dashed)", fontsize=10)
+    fig.tight_layout()
 
     # Cross-correlation: the two IMUs have different ODRs, so both signals are first linearly
     # interpolated onto one uniform time grid that covers only the time interval present in both recordings.
