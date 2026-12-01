@@ -53,6 +53,7 @@ static void scan_start(void);
 
 static bool led_value;
 static uint8_t volatile conn_count;
+static uint64_t begin_dataset_rec_time;
 
 static const struct bt_uuid *timed_char_uuid = BT_UUID_TIMED_ACTION_CHAR;
 
@@ -253,11 +254,13 @@ static void connected(struct bt_conn *conn, uint8_t err)
 	}
 
 	// Calculate when the recording will start and schedule a work
-	dataset_rec_schedule(K_MSEC(COUNTDOWN_TIME_MS), REC_DURATION_S);
-	uint64_t begin_dataset_rec_time = controller_time_us_get() + COUNTDOWN_TIME_MS * 1000;
-	conn_state[0].timed_action_msg.start_rec_time_us_central_clock = begin_dataset_rec_time;
-	conn_state[0].timed_action_msg.rec_duration_s = REC_DURATION_S;
-	conn_state[0].timed_action_msg.start_rec_time_available = true;
+	if(conn_count == 1) {
+		dataset_rec_schedule(K_MSEC(COUNTDOWN_TIME_MS), REC_DURATION_S);
+		begin_dataset_rec_time = controller_time_us_get() + COUNTDOWN_TIME_MS * 1000;
+	}
+	conn_state[conn_index].timed_action_msg.start_rec_time_us_central_clock = begin_dataset_rec_time;
+	conn_state[conn_index].timed_action_msg.rec_duration_s = REC_DURATION_S;
+	conn_state[conn_index].timed_action_msg.start_rec_time_available = true;
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
@@ -275,7 +278,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	/* Reset state */
 	memset(&conn_state[conn_index], 0, sizeof(conn_state[0]));
 
-	if (conn_count == 0) {
+	if (conn_count < CONFIG_BT_MAX_CONN - 1) {
 		scan_start();
 	}
 }
