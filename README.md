@@ -5,7 +5,7 @@ Master thesis project: clock synchronization between nRF5340 boards over a BLE A
 The work has two phases:
 
 1. **Sync accuracy measurement** (branch `main`): a central and N peripherals toggle a GPIO at a time chosen by the central. A Saleae logic analyzer captures the edges, and the error between boards is computed as a function of the connection interval.
-2. **IMU data collection** (branch `dataset_collection`, in progress): two synced Sensei boards record floor vibrations from footsteps with the on-board LSM6DSV16BX accelerometer. The goal is to measure both the waveform and the propagation delay between the two boards.
+2. **IMU data collection** (branch `dataset_collection`, in progress): up to four synced Sensei boards (one central, three peripherals) record floor vibrations from footsteps with the on-board LSM6DSV16BX accelerometer. The recordings are used to measure the waveform and the propagation delay between boards, and from it the wave speed per frequency band.
 
 ## Repository layout
 
@@ -13,7 +13,7 @@ The work has two phases:
 |---|---|
 | `conn_time_sync/` | Zephyr / nRF Connect SDK firmware, derived from Nordic's `samples/bluetooth/conn_time_sync` (see `conn_time_sync/README.rst` for the original sample's theory) |
 | `ble_sync_measurements/` | Python tools for the Saleae capture (`capture.py`) and the sync-error analysis (`analyze.py`, `std_vs_n.py`) |
-| `imu_dataset/` | Python tool that downloads IMU recordings from the board RAM over SWD (work in progress) |
+| `imu_dataset/` | Python tools for the IMU recordings: download over SWD (`download.py`), plots (`plots.py`), wave-speed estimation (`calc_vel.py`, `calc_vel_onset.py`) and extraction of single steps as `.wav` for the simulator (`generate_wav.py`) |
 | `acquire_data.sh` | Automated sweep of the connection interval: build, flash, capture, analyze |
 
 ## Requirements
@@ -77,10 +77,13 @@ cd .. && python3 std_vs_n.py                              # standard deviation v
 
 - Accelerometer settings: ±2 g, 7.68 kHz output data rate, gyroscope off.
 - Samples are buffered in the IMU FIFO. Every 128 samples the IMU pulses INT1, and the nRF reads the FIFO in one I2C burst.
-- The Z axis is stored as raw `int16` values in a RAM buffer, `rec_buf`, which holds 5 s of data.
-- A recording starts a fixed time after the BLE connection is established. The central sends the start time over BLE and the peripheral converts it to its own clock. The start is scheduled in software with millisecond resolution, so the two recordings are only roughly aligned until per-sample hardware timestamps are added (see Status below).
+- X, Y and Z are stored as raw `int16` values in a RAM buffer, `rec_buf`, which holds `REC_DURATION_S` = 8 s of data.
+- A recording starts a fixed time after the BLE connection is established. The central sends the start time over BLE and each peripheral converts it to its own clock. The start is scheduled in software with millisecond resolution.
+- **Hardware timestamps:** each INT1 pulse is captured through DPPI by RTC0 and TIMER0, without CPU involvement. The capture is converted to ns and then to the central's clock, and stored in `rec_ts`. Timestamp k belongs to sample (k+1)·128 − 1. About 1.3 % of the timestamps are one RTC tick (+30.5 µs) late and are corrected in post-processing. The real output data rate differs between IMU chips (measured 7382 Hz and 7570 Hz), so the time axis must come from the timestamps, not from index / 7680.
 
-**Download:** the recording is read from RAM over SWD with `nrfjprog --memrd`, which does not reset the board. The addresses of `rec_buf` and `saved_samples` are taken from `build/conn_time_sync/zephyr/zephyr.elf` and change with every build.
+**Download:** `imu_dataset/download.py` reads `rec_buf`, `saved_samples`, `rec_ts` and `saved_ts` from RAM over SWD with `nrfjprog --memrd`, which does not reset the board. The addresses are taken from `build/conn_time_sync/zephyr/zephyr.elf` and change with every build. Each recording is saved to `imu_dataset/data/raw/` as `<date>_<J-Link serial>.npz` plus a `.yaml` with its metadata.
+
+**Analysis:** `calc_vel_onset.py` detects the steps, splits each one into frequency bands with a continuous wavelet transform, and cross-correlates the envelopes of the two boards in each band. The delay gives the group speed per band (results in `imu_dataset/data/speed/`). `generate_wav.py` cuts single steps (Z axis) into `imu_dataset/data/wav/` for the localization simulator.
 
 > Do **not** open J-Link RTT Viewer between a recording and its download. Connecting the viewer resets the board, and the reset clears `rec_buf`.
 
@@ -88,8 +91,10 @@ cd .. && python3 std_vs_n.py                              # standard deviation v
 
 **Status**
 
-- [x] IMU configuration, FIFO, INT1 interrupt, RAM recording (Z axis, 5 s), verified on hardware
-- [ ] Automatic download script (`imu_dataset/download.py`)
-- [ ] Hardware timestamp of each INT1 pulse, so samples can be placed on the shared time base
-- [ ] Two-board synchronized recording and validation with the logic analyzer
-- [ ] X and Y axes
+- [x] IMU configuration, FIFO, INT1 interrupt, RAM recording, verified on hardware
+- [x] X, Y and Z axes
+- [x] Automatic download script (`imu_dataset/download.py`), including timestamps
+- [x] Hardware timestamp of each INT1 pulse on the central's time base, verified with two boards
+- [x] Firmware support for up to four boards
+- [ ] Wave-speed estimation per frequency band (`calc_vel_onset.py`, in progress)
+- [ ] Validation of the IMU timestamps with the logic analyzer
