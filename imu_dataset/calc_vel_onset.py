@@ -11,7 +11,7 @@ import calc_vel as cv
 
 AXIS = 2                # 0 = X, 1 = Y, 2 = Z (Z: the only axis whose speed does not depend on the source direction)
 V_MIN = 210             # m/s, max lag = distance / V_MIN (about 12 ms at 2.5 m)
-R_MIN = 0.7             # minimum normalized envelope cross-correlation to accept a delay
+R_MIN = 0.5            # minimum normalized envelope cross-correlation to accept a delay
 SEG_S = 0.3             # CWT computed on [peak - 300 ms, peak + 300 ms], so its edge effects stay outside the window
 PRE_S = 0.02            # cross-correlation window: [peak - 20 ms, peak + 40 ms]
 POST_S = 0.04
