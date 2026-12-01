@@ -285,6 +285,7 @@ def main() -> None:
     opath = args.odir / f"{args.if1.stem}_vel_{'xyz'[AXIS]}.png"
     plot_vel(freq, delays, med, q25, q75, n_ok, distance,
              f"{args.if1.name} / {args.if2.name}", opath)
+    cv.mirror([tpath, ypath, opath], cv.SIM_SPEED_DIR)
 
 
 if __name__ == "__main__":

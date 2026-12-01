@@ -2,6 +2,7 @@ import numpy as np
 import argparse
 import yaml
 import pywt
+import shutil
 import matplotlib.pyplot as plt
 
 from scipy.interpolate import CubicSpline
@@ -13,6 +14,9 @@ DATA_DIR = ROOT / "imu_dataset" / "data"
 RAW_DIR = DATA_DIR / "raw"          # recordings downloaded by download.py (.npz + .yaml)
 WAV_DIR = DATA_DIR / "wav"          # single steps for the simulator, written by generate_wav.py
 SPEED_DIR = DATA_DIR / "speed"
+SIM_DIR = ROOT.parent / "localization_algorithms" / "sim"       # simulator repo, next to this repo
+SIM_SPEED_DIR = SIM_DIR / "speed"                               # copy of the speed files, read by the simulator
+SIM_WAV_DIR = SIM_DIR / "test_signals" / "real_steps"           # copy of the WAVs, read by the simulator
 
 LOW_CUTOFF = 150    # Low cutoff must account for the relative dim of wavelt and window, if the wavelet * scale is too big respect to the window the estimate is bad
 HIGH_CUTOFF = 3000
@@ -37,6 +41,19 @@ def init() -> argparse.Namespace:
     args = parser.parse_args()
     args.odir.mkdir(parents=True, exist_ok=True)
     return args
+
+def mirror(files: list[Path], dst: Path) -> None:
+    """
+    Copies the given files into dst (folder of the simulator repo), so they can be committed there.
+    If the simulator repo is not next to this repo, it only prints a warning.
+    """
+    if(not dst.parent.is_dir()):
+        print(f"warning: {dst.parent} not found, files not copied to the simulator repo")
+        return
+    dst.mkdir(exist_ok=True)
+    for f in files:
+        shutil.copy2(f, dst / f.name)
+    print(f"{len(files)} files copied to {dst}")
 
 def read_distance(args: argparse.Namespace) -> float:
     if1 = args.if1

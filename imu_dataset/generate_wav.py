@@ -201,6 +201,7 @@ def main() -> None:
     print(f"{args.ifile.name}: real ODR {fs:.1f} Hz, {len(peaks)} steps, WAVs at {FS_OUT} Hz")
 
     waves, steps = save_axis(raw, acc, t, peaks, fs, AXIS, args.ifile, args.odir)
+    cv.mirror([args.odir / s["file"] for s in steps] + [args.odir / f"{args.ifile.stem}_steps.yaml"], cv.SIM_WAV_DIR)
     if(args.plot and len(waves) > 0):
         plot_steps(waves, steps, f"{args.ifile.name}, axis {'XYZ'[AXIS]}, {FS_OUT} Hz")
         plt.show()
