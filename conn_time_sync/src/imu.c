@@ -92,7 +92,13 @@ static void read_fifo(struct k_work *work) {
     uint8_t acc_nc = 2; // hex: 0x02 -> accelerometer NC (non compressed), new accelerometer data
     uint8_t fifo_data_out1;
     uint8_t fifo_data_out2;
-    int16_t acc_x, acc_y, acc_z;
+
+    #if RECORD_XY
+    int16_t acc_x, acc_y;
+    #endif
+    
+    int16_t acc_z;
+    
     for(int i = 0; i < diff_fifo; ++i) {
         tag = buf[i * BYTE_PER_WORD];
         if((tag >> 3) != acc_nc) {
