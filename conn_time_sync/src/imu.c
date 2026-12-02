@@ -45,7 +45,7 @@ static struct gpio_callback int1_cb;
 static uint8_t buf[BUF_DIM];
 static uint32_t saved_samples;
 static uint32_t tot_samples_to_save; 
-volatile int16_t rec_buf[REC_SAMPLES * 3]; // 3 is for 3 axis
+volatile int16_t rec_buf[REC_SAMPLES * REC_AXES];
 volatile uint64_t rec_ts[REC_TS_DIM];
 volatile uint32_t saved_ts;
 
@@ -102,6 +102,7 @@ static void read_fifo(struct k_work *work) {
         fifo_data_out2 = buf[i * BYTE_PER_WORD + 2];
         acc_z = (int16_t)(fifo_data_out2 << 8 | fifo_data_out1);
         
+    #if RECORD_XY
         fifo_data_out1 = buf[i * BYTE_PER_WORD + 3];
         fifo_data_out2 = buf[i * BYTE_PER_WORD + 4];
         acc_y = (int16_t)(fifo_data_out2 << 8 | fifo_data_out1);
@@ -112,7 +113,8 @@ static void read_fifo(struct k_work *work) {
 
         rec_buf[saved_samples * 3] = acc_x;
         rec_buf[saved_samples * 3 + 1] = acc_y;
-        rec_buf[(saved_samples++) * 3 + 2] = acc_z;
+    #endif
+        rec_buf[(saved_samples++) * REC_AXES + REC_AXES - 1] = acc_z;
         if(saved_samples >= tot_samples_to_save) {
             err = gpio_pin_interrupt_configure_dt(&int1_gpio, GPIO_INT_DISABLE);
             if(err) printk("Failed to disable the interrupt on pin %d. Error: %d\n", int1_gpio.pin, err);

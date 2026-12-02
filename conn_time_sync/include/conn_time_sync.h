@@ -35,7 +35,16 @@
 
 // Countdown time to start the dataset collection and duration of the dataset collection
 #define COUNTDOWN_TIME_MS 30000
-#define REC_DURATION_S 8 
+#define REC_DURATION_3AX_S 8
+#define RECORD_XY 0 
+
+#if RECORD_XY
+#define REC_AXES 3
+#define REC_DURATION_S REC_DURATION_3AX_S
+#else
+#define REC_AXES 1
+#define REC_DURATION_S (REC_DURATION_3AX_S * 3)
+#endif
 
 /** @brief Start central demo. */
 void central_start(void);
