@@ -77,7 +77,7 @@ cd .. && python3 std_vs_n.py                              # standard deviation v
 
 - Accelerometer settings: ±2 g, 7.68 kHz output data rate, gyroscope off.
 - Samples are buffered in the IMU FIFO. Every 128 samples the IMU pulses INT1, and the nRF reads the FIFO in one I2C burst.
-- X, Y and Z are stored as raw `int16` values in a RAM buffer, `rec_buf`, which holds `REC_DURATION_S` = 8 s of data.
+- Raw `int16` values are stored in a RAM buffer, `rec_buf`. `RECORD_XY` in `include/conn_time_sync.h` selects what is saved: 1 = X, Y and Z interleaved, 8 s (`REC_DURATION_3AX_S`); 0 = Z only, 24 s in the same ~369 KB.
 - A recording starts a fixed time after the BLE connection is established. The central sends the start time over BLE and each peripheral converts it to its own clock. The start is scheduled in software with millisecond resolution.
 - **Hardware timestamps:** each INT1 pulse is captured through DPPI by RTC0 and TIMER0, without CPU involvement. The capture is converted to ns and then to the central's clock, and stored in `rec_ts`. Timestamp k belongs to sample (k+1)·128 − 1. About 1.3 % of the timestamps are one RTC tick (+30.5 µs) late and are corrected in post-processing. The real output data rate differs between IMU chips (measured 7382 Hz and 7570 Hz), so the time axis must come from the timestamps, not from index / 7680.
 
