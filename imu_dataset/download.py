@@ -223,6 +223,7 @@ def main():
         "distance": "",
         "sensor_count": "",
         "array_center_pos": "",
+        "sensor_pos": "",
         "source_pos": "",
     }
     with open(yaml_path, "w") as f:
