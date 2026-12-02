@@ -48,6 +48,7 @@ static uint32_t tot_samples_to_save;
 volatile int16_t rec_buf[REC_SAMPLES * REC_AXES];
 volatile uint64_t rec_ts[REC_TS_DIM];
 volatile uint32_t saved_ts;
+volatile const uint8_t rec_axes = REC_AXES; // variable used by python script to know if 1 or 3 axes were recorded
 
 K_THREAD_STACK_DEFINE(ds_t_stack, 2048);
 

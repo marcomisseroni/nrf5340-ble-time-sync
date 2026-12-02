@@ -4,13 +4,13 @@ import numpy as np
 
 from pathlib import Path
 
+import calc_vel as cv               # axes of a recording (common_axes)
 import calc_vel_onset as cvo        # step detection (find_steps) and step window (PRE_S, POST_S)
 
 DATA_DIR = Path(__file__).resolve().parent / "data" / "raw"
 
 COUNTER_BDR = 128                  # samples between two timestamps, must match COUNTER_BDR_REG2 in conn_time_sync/src/imu.c
 SENSITIVITY_G_PER_LSB = 0.061e-3   # LSM6DSV16BX at +-2 g (datasheet: 0.061 mg/LSB)
-AXES = ["X", "Y", "Z"]             # column order of acc in the .npz (rec_buf stores X, Y, Z)
 SPEC_NPERSEG = 256                 # samples per spectrogram segment: ~34 ms long, ~29 Hz resolution
 SPEC_STEP = 64                     # spectrogram hop: a new column every ~8.5 ms (75 % overlap)
 
@@ -30,7 +30,7 @@ def load(path: Path) -> tuple:
     Loads one recording. Returns (t, acc_g):
     t is the time of every sample in s (central clock), from a linear fit of the timestamps vs sample index,
     so it uses the real ODR of that IMU. Timestamp k belongs to sample index (k + 1) * COUNTER_BDR - 1.
-    acc_g is an (N, 3) array in g.
+    acc_g is an (N, 3) array in g with X, Y, Z, or (N, 1) with only Z.
     """
     d = np.load(path)
     acc_g = d["acc"].astype(np.float64) * SENSITIVITY_G_PER_LSB
@@ -132,37 +132,40 @@ def main():
     print(f"A: {path_a.name}\nB: {path_b.name}")
     t_a, acc_a = load(path_a)
     t_b, acc_b = load(path_b)
+    acc_a, acc_b, axes = cv.common_axes(acc_a, acc_b)     # "XYZ", or "Z" if one of the two has only Z
+    n_ax = len(axes)
 
     # Acceleration: one figure per axis, A and B together on the same central-clock time axis.
     # t0 = first sample of the earlier recording, so the x axis starts near 0.
     t0 = min(t_a[0], t_b[0])
-    fig, axs = plt.subplots(3, 1, figsize=(12, 9), sharex=True)
+    fig, axs = plt.subplots(n_ax, 1, figsize=(12, 3 * n_ax), sharex=True, squeeze=False)
+    axs = axs[:, 0]
     for i, ax in enumerate(axs):
         ax.plot(t_a - t0, acc_a[:, i], linewidth=0.5, label=f"A: {path_a.stem}")
         ax.plot(t_b - t0, acc_b[:, i], linewidth=0.5, label=f"B: {path_b.stem}", alpha=0.8)
-        ax.set_ylabel(f"acc {AXES[i]} [g]")
+        ax.set_ylabel(f"acc {axes[i]} [g]")
         ax.grid(True)
         ax.legend(loc="upper right")
     axs[-1].set_xlabel("time [s] (central clock, from the first sample)")
     fig.suptitle(f"Pair {args.index}: start offset B - A = {(t_b[0] - t_a[0]) * 1e6:.1f} us")
     fig.tight_layout()
 
-    # Spectrogram: rows = axes X, Y, Z, columns = A, B. Colour = ASD in dB re 1 ug/sqrt(Hz).
-    # Same colour scale in all 6 panels, so A and B and the three axes can be compared directly.
+    # Spectrogram: rows = recorded axes (X, Y, Z or only Z), columns = A, B. Colour = ASD in dB re 1 ug/sqrt(Hz).
+    # Same colour scale in all panels, so A and B and the three axes can be compared directly.
     # Each file uses its own real sample rate, so the frequency axes are correct even if the ODRs differ.
     specs = []
-    for i in range(3):
+    for i in range(n_ax):
         for t, acc in ((t_a, acc_a), (t_b, acc_b)):
             centers, f, psd = spectrogram(acc[:, i], 1 / np.mean(np.diff(t)), SPEC_NPERSEG, SPEC_STEP)
             specs.append((t[centers] - t0, f, 10 * np.log10(psd / 1e-12)))   # 1e-12 g^2/Hz = (1 ug)^2/Hz
     all_db = np.concatenate([s[2].ravel() for s in specs])
     vmin, vmax = np.percentile(all_db, 5), np.percentile(all_db, 99.9)
 
-    fig, axs = plt.subplots(3, 2, figsize=(14, 9), sharex=True, sharey=True)
+    fig, axs = plt.subplots(n_ax, 2, figsize=(14, 3 * n_ax), sharex=True, sharey=True, squeeze=False)
     for k, (tc, f, db) in enumerate(specs):
         ax = axs[k // 2, k % 2]
         mesh = ax.pcolormesh(tc, f, db.T, shading="nearest", vmin=vmin, vmax=vmax, cmap="viridis")
-        ax.set_title(f"{'A' if k % 2 == 0 else 'B'} {AXES[k // 2]}: {(path_a if k % 2 == 0 else path_b).stem}", fontsize=9)
+        ax.set_title(f"{'A' if k % 2 == 0 else 'B'} {axes[k // 2]}: {(path_a if k % 2 == 0 else path_b).stem}", fontsize=9)
         if k % 2 == 0:
             ax.set_ylabel("frequency [Hz]")
     for ax in axs[-1]:
@@ -170,7 +173,7 @@ def main():
     fig.colorbar(mesh, ax=axs, label="ASD [dB re 1 ug/sqrt(Hz)]")
     fig.suptitle(f"Pair {args.index}: spectrogram ({SPEC_NPERSEG} samples per segment, hop {SPEC_STEP}, Hann)")
 
-    # PSD of the steps: every recording has its own steps (detected on its 3 axes with cvo.find_steps),
+    # PSD of the steps: every recording has its own steps (detected on its axes with cvo.find_steps),
     # one PSD per step (psd_acf on the step window), then the average over the steps.
     # Left axis: PSD normalized to the total energy, linear, thin lines = single steps, thick line = average.
     # Right axis: cumulative energy of the average in % (integral of the PSD from 0 to f divided by the total),
@@ -179,7 +182,8 @@ def main():
     for t, acc in ((t_a, acc_a), (t_b, acc_b)):
         fs = 1 / np.mean(np.diff(t))
         steps.append((fs, cvo.find_steps(acc, acc, fs)))
-    fig, axs = plt.subplots(3, 1, figsize=(12, 9), sharex=True)
+    fig, axs = plt.subplots(n_ax, 1, figsize=(12, 3 * n_ax), sharex=True, squeeze=False)
+    axs = axs[:, 0]
     for i, ax in enumerate(axs):
         ax_cum = ax.twinx()
         ymax = 0                    # y limit from the averages only: the single steps have higher, narrower peaks
@@ -199,7 +203,7 @@ def main():
                     label=f"{'A' if k == 0 else 'B'}: {path.stem}, {len(peaks)} steps")
             cum = np.cumsum(mean)
             ax_cum.plot(f, 100 * cum / cum[-1], color=f"C{k}", linewidth=1.2, linestyle="--")
-        ax.set_ylabel(f"{AXES[i]}: energy [% per 100 Hz]")
+        ax.set_ylabel(f"{axes[i]}: energy [% per 100 Hz]")
         ax.set_ylim(0, 1.2 * ymax)
         ax_cum.set_ylabel("cumulative energy [%]")
         ax_cum.set_ylim(0, 100)
@@ -220,7 +224,8 @@ def main():
     dt = (np.mean(np.diff(t_a)) + np.mean(np.diff(t_b))) / 2
     grid = np.arange(t_start, t_end, dt)
 
-    fig, axs = plt.subplots(3, 1, figsize=(12, 9), sharex=True)
+    fig, axs = plt.subplots(n_ax, 1, figsize=(12, 3 * n_ax), sharex=True, squeeze=False)
+    axs = axs[:, 0]
     for i, ax in enumerate(axs):
         a = np.interp(grid, t_a, acc_a[:, i])
         b = np.interp(grid, t_b, acc_b[:, i])
@@ -229,10 +234,10 @@ def main():
         k = np.argmax(np.abs(r))
         ax.plot(lag_ms, r, linewidth=0.7)
         ax.axvline(lag_ms[k], color="r", linestyle="--", linewidth=0.8)
-        ax.set_ylabel(f"xcorr {AXES[i]}")
-        ax.set_title(f"{AXES[i]}: peak r = {r[k]:.3f} at lag {lag_ms[k]:.3f} ms ({lags[k]} samples)")
+        ax.set_ylabel(f"xcorr {axes[i]}")
+        ax.set_title(f"{axes[i]}: peak r = {r[k]:.3f} at lag {lag_ms[k]:.3f} ms ({lags[k]} samples)")
         ax.grid(True)
-        print(f"{AXES[i]}: peak r = {r[k]:.3f} at lag {lag_ms[k]:.3f} ms")
+        print(f"{axes[i]}: peak r = {r[k]:.3f} at lag {lag_ms[k]:.3f} ms")
     axs[-1].set_xlabel("lag [ms] (positive = A delayed with respect to B)")
     fig.suptitle(f"Pair {args.index}: cross-correlation A vs B, {len(grid)} samples, "
                  f"grid step {dt * 1e6:.2f} us, overlap {t_end - t_start:.3f} s")

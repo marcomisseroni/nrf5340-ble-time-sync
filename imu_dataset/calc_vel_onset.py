@@ -42,15 +42,18 @@ def init() -> argparse.Namespace:
 def load(args: argparse.Namespace) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Loads both files and brings sensor 2 on the timestamps of sensor 1 (cv.acc_interp, one axis at a time).
-    Returns (acc1, acc2, ts1): acc in g with shape (samples, 3), ts1 in ns.
+    Only the axes present in both files are kept (cv.common_axes): X, Y, Z, or only Z if one file has only Z.
+    Returns (acc1, acc2, ts1): acc in g with shape (samples, 3) or (samples, 1), ts1 in ns.
+    Use cv.axis_col to find the column of an axis.
     """
     data1 = np.load(args.if1)
     data2 = np.load(args.if2)
-    ts1 = cv.timestamp_interp(np.float64(data1["timestamp"]), data1["acc"])
-    ts2 = cv.timestamp_interp(np.float64(data2["timestamp"]), data2["acc"])
+    raw1, raw2, names = cv.common_axes(data1["acc"], data2["acc"])
+    ts1 = cv.timestamp_interp(np.float64(data1["timestamp"]), raw1)
+    ts2 = cv.timestamp_interp(np.float64(data2["timestamp"]), raw2)
     cols1, cols2 = [], []
-    for k in range(3):
-        a1, a2, ts = cv.acc_interp(data1["acc"][:, k].astype(float), data2["acc"][:, k].astype(float), ts1, ts2)
+    for k in range(len(names)):
+        a1, a2, ts = cv.acc_interp(raw1[:, k].astype(float), raw2[:, k].astype(float), ts1, ts2)
         cols1.append(a1)
         cols2.append(a2)
     return np.stack(cols1, axis=1), np.stack(cols2, axis=1), ts
@@ -58,7 +61,7 @@ def load(args: argparse.Namespace) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 def find_steps(acc1: np.ndarray, acc2: np.ndarray, fs: float) -> np.ndarray:
     """
-    Step detection on both sensors and all 3 axes.
+    Step detection on both sensors and all the recorded axes.
     - high-pass at HP_CUTOFF, to remove offset and slow movements
     - noise sigma of every axis = median(|a|) / 0.6745 (for Gaussian noise median(|a|) = 0.6745 sigma;
       the steps are short, so they do not change the median)
@@ -255,8 +258,8 @@ def main() -> None:
     if(len(peaks) == 0):
         print("No steps found")
         return
-    y1 = acc1[:, AXIS]
-    y2 = acc2[:, AXIS]
+    y1 = acc1[:, cv.axis_col(acc1, AXIS)]
+    y2 = acc2[:, cv.axis_col(acc2, AXIS)]
     delays, rs, freq = step_delays(y1, y2, peaks, fs, max_lag)
     print(f"{args.if1.name} (S1) / {args.if2.name} (S2)")
     print_steps(ts, peaks, y1, y2, delays, fs)

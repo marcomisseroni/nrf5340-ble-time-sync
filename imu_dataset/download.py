@@ -42,6 +42,7 @@ def find_symbols() -> dict:
     saved_samples = None
     rec_ts = None
     saved_ts = None
+    rec_axes = None
     for line in out:
         fields = line.split()
         if("rec_buf" == fields[-1]):
@@ -52,6 +53,8 @@ def find_symbols() -> dict:
             rec_ts = fields
         elif("saved_ts" == fields[-1]):
             saved_ts = fields
+        elif("rec_axes" == fields[-1]):
+            rec_axes = fields
 
     if(rec_buf is None):
         raise RuntimeError("Error: couldn't find rec_buf variable in the elf file")
@@ -65,6 +68,9 @@ def find_symbols() -> dict:
     if(saved_ts is None):
         raise RuntimeError("Error: couldn't find saved_ts variable in the elf file")
 
+    if(rec_axes is None):
+        raise RuntimeError("Error: couldn't find rec_axes variable in the elf file")
+
     if(len(rec_buf) != 4):
         raise RuntimeError("Error: a field of rec_buf is missing")
     
@@ -77,13 +83,17 @@ def find_symbols() -> dict:
     if(len(saved_ts) != 4):
         raise RuntimeError("Error: a field of saved_ts is missing")
 
+    if(len(rec_axes) != 4):
+        raise RuntimeError("Error: a field of rec_axes is missing")
+
     res = {
         "rec_buf_addr": int(rec_buf[0], 16),
         "rec_buf_dim": int(rec_buf[1], 16),
         "saved_samples_addr": int(saved_samples[0], 16),
         "rec_ts_addr": int(rec_ts[0], 16),
         "rec_ts_dim": int(rec_ts[1], 16),
-        "saved_ts_addr": int(saved_ts[0], 16)
+        "saved_ts_addr": int(saved_ts[0], 16),
+        "rec_axes_addr": int(rec_axes[0], 16)
     }
 
     return res
@@ -165,18 +175,19 @@ def main():
     board_id = read_board_id()
     syms = find_symbols()
     saved_samples = read_memory(board_id, syms["saved_samples_addr"], 4, 32) # 4 byte is the dim of the var, equal to 32 bit, the type is: uint32_t
+    rec_axes = read_memory(board_id, syms["rec_axes_addr"], 2, 8)[0]
 
     if(len(saved_samples) != 1):
         raise RuntimeError(f"Error: unexpected length of saved_samples. Expected: 1, got: {len(saved_samples)}")
     if(saved_samples[0] == 0):
         raise RuntimeError("Error: no recording in RAM, the board has been reset")
-    if(saved_samples[0] * 6 > syms["rec_buf_dim"]): # saved_samples is the number of samples, each sample's size is 2B * 3 axis
-        raise RuntimeError(f"Error: dimensions do not match. Byte saved: {6 * saved_samples[0]}, rec_buf size: {syms["rec_buf_dim"]}")
+    if(saved_samples[0] * 2 * rec_axes > syms["rec_buf_dim"]): # saved_samples is the number of samples, each sample is 2 B per axis (rec_axes = 1 or 3)
+        raise RuntimeError(f"Error: dimensions do not match. Byte saved: {2 * rec_axes * saved_samples[0]}, rec_buf size: {syms["rec_buf_dim"]}")
     
-    rec_buf = read_memory(board_id, syms["rec_buf_addr"], saved_samples[0] * 6, 16)   # 16 bit because rec_buf is int16_t
+    rec_buf = read_memory(board_id, syms["rec_buf_addr"], saved_samples[0] * 2 * rec_axes, 16)   # 16 bit because rec_buf is int16_t
 
-    if(len(rec_buf) != saved_samples[0] * 3): # 3: 1 for each axis
-        raise RuntimeError(f"Error: unexpected length of rec_buf. Expected: {saved_samples[0] * 3}, got: {len(rec_buf)}")
+    if(len(rec_buf) != saved_samples[0] * rec_axes): # one int16 word per axis
+        raise RuntimeError(f"Error: unexpected length of rec_buf. Expected: {saved_samples[0] * rec_axes}, got: {len(rec_buf)}")
 
     saved_ts = read_memory(board_id, syms["saved_ts_addr"], 4, 32)
 
@@ -196,7 +207,7 @@ def main():
     if(len(rec_ts) != saved_ts[0]):
         raise RuntimeError(f"Error: unexpected length of rec_ts. Expected: {saved_ts[0]}, got: {len(rec_ts)}")
     
-    rec_buf = np.array(rec_buf, dtype=np.uint16).view(np.int16).reshape(-1, 3)
+    rec_buf = np.array(rec_buf, dtype=np.uint16).view(np.int16).reshape(-1, rec_axes)
     
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     dt = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
@@ -217,10 +228,11 @@ def main():
     with open(yaml_path, "w") as f:
         yaml.safe_dump(yaml_dict, f, sort_keys=False)
         
+    # acc: (samples, rec_axes), X,Y,Z with 3 axes or only Z with 1 axis: Z is always the last column
     np.savez(path, acc=rec_buf, timestamp=correct_tick_err(rec_ts))
 
     if(SHOW_PLOTS):
-        plots(rec_buf[:, 2], rec_ts)
+        plots(rec_buf[:, -1], rec_ts)
 
 if __name__ == "__main__":
     main()

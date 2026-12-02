@@ -73,6 +73,35 @@ def read_distance(args: argparse.Namespace) -> float:
         distance = yaml_dict2["distance"]
     return distance
 
+def axis_names(acc: np.ndarray) -> str:
+    """
+    Axes stored in the columns of acc (from the .npz of download.py): "XYZ" with 3 columns (firmware with RECORD_XY 1),
+    "Z" with 1 column (RECORD_XY 0). Z is always the last column.
+    """
+    if(acc.ndim != 2 or acc.shape[1] not in (1, 3)):
+        raise ValueError(f"unexpected acc shape {acc.shape}, expected (samples, 3) or (samples, 1)")
+    return "XYZ" if acc.shape[1] == 3 else "Z"
+
+def axis_col(acc: np.ndarray, axis: int) -> int:
+    """
+    Column of acc that holds axis (0 = X, 1 = Y, 2 = Z). Error if that axis was not recorded.
+    """
+    names = axis_names(acc)
+    if("XYZ"[axis] not in names):
+        raise ValueError(f"axis {'XYZ'[axis]} not recorded: this file has only {names} (firmware with RECORD_XY 0)")
+    return names.index("XYZ"[axis])
+
+def common_axes(acc1: np.ndarray, acc2: np.ndarray) -> tuple[np.ndarray, np.ndarray, str]:
+    """
+    Keeps only the axes present in both recordings: all 3 if both have X, Y, Z, otherwise only Z (last column).
+    Returns (acc1, acc2, names).
+    """
+    n1 = axis_names(acc1)
+    n2 = axis_names(acc2)
+    if(n1 == n2):
+        return acc1, acc2, n1
+    return acc1[:, -1:], acc2[:, -1:], "Z"
+
 def timestamp_interp(timestamp_vec: np.ndarray, sample_vec: np.ndarray) -> np.ndarray:
     """
     The board collects just 1 timestamp every 128 samples so to find the complete timestamp vector
@@ -193,12 +222,12 @@ def main() -> None:
     args = init()
     data1 = np.load(args.if1)
     data2 = np.load(args.if2)
-    acc1 = data1["acc"] # shape is (samples, 3)
+    acc1 = data1["acc"] # shape is (samples, 3) or (samples, 1) with only Z
     ts1 = timestamp_interp(np.float64(data1["timestamp"]), acc1)
     acc2 = data2["acc"]
     ts2 = timestamp_interp(np.float64(data2["timestamp"]), acc2)
-    acc_y1 = acc1[:, 1]
-    acc_y2 = acc2[:, 1]
+    acc_y1 = acc1[:, axis_col(acc1, 1)]     # Y: error on a Z-only recording
+    acc_y2 = acc2[:, axis_col(acc2, 1)]
     acc_y1, acc_y2, ts1 = acc_interp(acc_y1, acc_y2, ts1, ts2)
     T = np.mean(np.diff(ts1))
     fs = 1e9 / T

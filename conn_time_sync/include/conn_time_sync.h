@@ -35,8 +35,8 @@
 
 // Countdown time to start the dataset collection and duration of the dataset collection
 #define COUNTDOWN_TIME_MS 30000
-#define REC_DURATION_3AX_S 8
-#define RECORD_XY 0 
+#define REC_DURATION_3AX_S 8   // duration with 3 axes, the one that fits in the RAM buffer
+#define RECORD_XY 0             // 1 = save X, Y and Z, 0 = save only Z (3 x longer recording in the same buffer)
 
 #if RECORD_XY
 #define REC_AXES 3

@@ -102,26 +102,26 @@ def result_table(ts: np.ndarray, peaks: np.ndarray, delays: np.ndarray, snr: np.
     One line per step (delay for every fraction), then median, IQR and speed per fraction.
     Returned as a string, so it can be printed and saved to file.
     """
-    head = " | ".join(f"{f'{f:.0%}':>8}" for f in FRACS)
+    head = " | ".join(f"{f'{f:.0%}':>9}" for f in FRACS)
     lines = [f"distance = {distance} m, axis {'XYZ'[AXIS]}, band {BAND[0]}-{BAND[1]} Hz, {len(peaks)} steps",
              f"delay [ms] per threshold (fraction of the first-arrival envelope peak of each sensor)",
              f"{'step':>4} | {'t [s]':>7} | {'SNR S1':>6} | {'SNR S2':>6} | {head}",
-             "-" * (34 + 11 * len(FRACS))]
+             "-" * (34 + 12 * len(FRACS))]
     for s, p in enumerate(peaks):
-        row = " | ".join(f"{d * 1e3:>8.3f}" for d in delays[s])
+        row = " | ".join(f"{d * 1e3:>9.3f}" for d in delays[s])
         lines.append(f"{s:>4} | {ts[p] * 1e-9:>7.3f} | {snr[s, 0]:>6.0f} | {snr[s, 1]:>6.0f} | {row}")
-    lines.append("-" * (34 + 11 * len(FRACS)))
+    lines.append("-" * (34 + 12 * len(FRACS)))
     n = np.sum(~np.isnan(delays), axis=0)
     med = np.nanmedian(delays, axis=0)
     q25 = np.nanpercentile(delays, 25, axis=0)
     q75 = np.nanpercentile(delays, 75, axis=0)
     def row(label: str, vals) -> str:
         return f"{label:>31} | " + " | ".join(vals)
-    lines.append(row("steps accepted", [f"{k:>5}/{len(peaks):<2}" for k in n]))
-    lines.append(row("median delay [ms]", [f"{v * 1e3:>8.3f}" for v in med]))
-    lines.append(row("IQR delay [ms]", [f"{v * 1e3:>8.3f}" for v in q75 - q25]))
-    lines.append(row("speed [m/s]", [f"{distance / v:>8.0f}" for v in med]))
-    lines.append(row("speed p25-p75 [m/s]", [f"{distance / b:>4.0f}-{distance / a:<4.0f}"[:8].rjust(8) for a, b in zip(q25, q75)]))
+    lines.append(row("steps accepted", [f"{k:>6}/{len(peaks):<2}" for k in n]))
+    lines.append(row("median delay [ms]", [f"{v * 1e3:>9.3f}" for v in med]))
+    lines.append(row("IQR delay [ms]", [f"{v * 1e3:>9.3f}" for v in q75 - q25]))
+    lines.append(row("speed [m/s]", [f"{distance / v:>9.0f}" for v in med]))
+    lines.append(row("speed p25-p75 [m/s]", [f"{distance / b:.0f}-{distance / a:.0f}".rjust(9) for a, b in zip(q25, q75)]))
     return "\n".join(lines)
 
 
@@ -174,8 +174,8 @@ def main() -> None:
     if(len(peaks) == 0):
         print("No steps found")
         return
-    y1 = acc1[:, AXIS]
-    y2 = acc2[:, AXIS]
+    y1 = acc1[:, cv.axis_col(acc1, AXIS)]
+    y2 = acc2[:, cv.axis_col(acc2, AXIS)]
     delays, snr = step_delays(y1, y2, peaks, fs, max_lag)
 
     header = f"{args.if1.name} (S1) / {args.if2.name} (S2)"

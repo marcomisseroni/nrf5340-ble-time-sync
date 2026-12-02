@@ -49,7 +49,8 @@ def init() -> argparse.Namespace:
 def load(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Loads one recording. Returns (raw, acc, t):
-    raw = int16 samples (N, 3), acc = samples in g with the mean of every axis removed (N, 3),
+    raw = int16 samples (N, 3) with X, Y, Z or (N, 1) with only Z, acc = samples in g with the mean of every axis removed
+    (same shape as raw),
     t = time of every sample in s (central clock), interpolated from the timestamps (one every 128 samples).
     """
     data = np.load(path)
@@ -62,7 +63,7 @@ def load(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 def find_steps(acc: np.ndarray, fs: float) -> np.ndarray:
     """
-    Step detection on the 3 axes of one sensor:
+    Step detection on the recorded axes of one sensor (3, or only Z):
     - high-pass at HP_CUTOFF, to remove offset and slow movements
     - noise sigma of every axis = median(|a|) / 0.6745 (for Gaussian noise median(|a|) = 0.6745 sigma)
     - a step is a peak where at least one axis is above K_DET * sigma, at least STEP_DIST_S apart
@@ -71,7 +72,7 @@ def find_steps(acc: np.ndarray, fs: float) -> np.ndarray:
     Returns the sample indices of the peaks.
     """
     sos = signal.butter(4, HP_CUTOFF, "highpass", fs=fs, output="sos")
-    h = np.abs(signal.sosfiltfilt(sos, acc, axis=0))      # (N, 3)
+    h = np.abs(signal.sosfiltfilt(sos, acc, axis=0))      # (N, axes)
     sigma = np.median(h, axis=0) / 0.6745
     snr = (h / sigma).max(axis=1)                       # (N,)
     peaks, _ = signal.find_peaks(snr, height=K_DET, distance=int(STEP_DIST_S * fs))
@@ -146,13 +147,14 @@ def save_axis(raw: np.ndarray, acc: np.ndarray, t: np.ndarray, peaks: np.ndarray
               ifile: Path, odir: Path) -> tuple[list[np.ndarray], list[dict]]:
     """
     Saves the steps of one axis in odir: one float32 WAV per step plus <stem>_steps.yaml.
-    The steps are detected on all 3 axes (find_steps), the WAVs contain only the given axis.
+    The steps are detected on all the recorded axes (find_steps), the WAVs contain only the given axis.
     Every WAV ends FADE_OUT_S after the end of its step (step_end), so the WAVs have different lengths.
     A step is skipped if this axis has saturated samples in the window.
     Returns (waves, steps) of the saved steps, for the plot.
     """
-    spline = CubicSpline(t, acc[:, axis])
-    env = envelope(acc[:, axis], fs)
+    col = cv.axis_col(raw, axis)        # column of this axis: axis with X, Y, Z, 0 with only Z
+    spline = CubicSpline(t, acc[:, col])
+    env = envelope(acc[:, col], fs)
     pre = int(np.ceil(PRE_S * fs))
 
     print(f"\naxis {'XYZ'[axis]} -> {odir}")
@@ -162,7 +164,7 @@ def save_axis(raw: np.ndarray, acc: np.ndarray, t: np.ndarray, peaks: np.ndarray
     for k, p in enumerate(peaks):
         end = step_end(env, p, fs)
         post = int(np.ceil((end + FADE_OUT_S) * fs))
-        if(np.any(np.abs(raw[p - pre : p + post, axis].astype(int)) >= INT16_LIMIT)):
+        if(np.any(np.abs(raw[p - pre : p + post, col].astype(int)) >= INT16_LIMIT)):
             print(f"{k:>4} | {t[p]:>7.3f} | skipped, saturated samples in the window")
             continue
         x = cut_step(spline, t[p], end)
