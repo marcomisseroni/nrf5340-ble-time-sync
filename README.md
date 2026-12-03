@@ -13,7 +13,7 @@ The work has two phases:
 |---|---|
 | `conn_time_sync/` | Zephyr / nRF Connect SDK firmware, derived from Nordic's `samples/bluetooth/conn_time_sync` (see `conn_time_sync/README.rst` for the original sample's theory) |
 | `ble_sync_measurements/` | Python tools for the Saleae capture (`capture.py`) and the sync-error analysis (`analyze.py`, `std_vs_n.py`) |
-| `imu_dataset/` | Python tools for the IMU recordings: download over SWD (`download.py`), plots (`plots.py`), wave-speed estimation (`calc_vel.py`, `calc_vel_onset.py`, `calc_vel_threshold.py`) and extraction of single steps as `.wav` for the simulator (`generate_wav.py`) |
+| `imu_dataset/` | Python tools for the IMU recordings: download over SWD (`download.py`), plots (`plots.py`), wave-speed estimation (`calc_vel.py`, `calc_vel_onset.py`, `calc_vel_threshold.py`) and extraction of single steps as `.wav` for the simulator (`generate_wav.py`), and 4-sensor recordings merged into a measured dataset for the localization network (`generate_test_set.py`) |
 | `acquire_data.sh` | Automated sweep of the connection interval: build, flash, capture, analyze |
 
 ## Requirements
@@ -83,7 +83,7 @@ cd .. && python3 std_vs_n.py                              # standard deviation v
 
 **Download:** `imu_dataset/download.py` reads `rec_buf`, `saved_samples`, `rec_ts` and `saved_ts` from RAM over SWD with `nrfjprog --memrd`, which does not reset the board. The addresses are taken from `build/conn_time_sync/zephyr/zephyr.elf` and change with every build. Each recording is saved to `imu_dataset/data/raw/` as `<date>_<J-Link serial>.npz` plus a `.yaml` with its metadata.
 
-**Analysis:** `calc_vel_onset.py` detects the steps, splits each one into frequency bands with a continuous wavelet transform, and cross-correlates the envelopes of the two boards in each band. The delay gives the group speed per band (results in `imu_dataset/data/speed/`). `calc_vel_threshold.py` estimates one speed for a whole band (default 300-700 Hz, where most of the Z energy is): band-pass, Hilbert envelope, delay between the crossings of a threshold set as a fraction of the first-arrival envelope peak of each board. `generate_wav.py` cuts single steps (Z axis) into `imu_dataset/data/wav/` for the localization simulator.
+**Analysis:** `calc_vel_onset.py` detects the steps, splits each one into frequency bands with a continuous wavelet transform, and cross-correlates the envelopes of the two boards in each band. The delay gives the group speed per band (results in `imu_dataset/data/speed/`). `calc_vel_threshold.py` estimates one speed for a whole band (default 300-700 Hz, where most of the Z energy is): band-pass, Hilbert envelope, delay between the crossings of a threshold set as a fraction of the first-arrival envelope peak of each board. `generate_wav.py` cuts single steps (Z axis) into `imu_dataset/data/wav/` for the localization simulator. `generate_test_set.py <name>` takes the last 4 recordings in `data/raw/` (error if they were downloaded more than 5 minutes apart), puts the Z axis of each board in the channel given by its `sensor_pos` (it must be one of the training positions of `sq4x4_10db`: (0,0), (4,0), (4,4), (0,4) m), resamples them at 7680 Hz on the common time interval and appends one multichannel WAV to `../localization_algorithms/data/measured/<name>/` (`dataset.json` with `"origin": "measured"` and `source_pos` from the YAML).
 
 > Do **not** open J-Link RTT Viewer between a recording and its download. Connecting the viewer resets the board, and the reset clears `rec_buf`.
 
