@@ -14,7 +14,7 @@ import calc_vel as cv
 OUT_DIR = cv.ROOT.parent / "localization_algorithms" / "data" / "measured"
 
 N_SENSORS = 4
-MAX_SPAN_S = 300            # s, the last N_SENSORS downloads must all be within this time (one acquisition)
+MAX_SPAN_S = 600           # s, the last N_SENSORS downloads must all be within this time (one acquisition)
 COUNTER_BDR = 128           # samples between two timestamps, must match COUNTER_BDR_REG2 in conn_time_sync/src/imu.c
 SENSITIVITY_G_PER_LSB = 0.061e-3    # LSM6DSV16BX at +-2 g
 INT16_LIMIT = 32767         # |raw| >= this value means that the sample is saturated
@@ -162,8 +162,8 @@ def main() -> None:
         sources.append(source_pos)
         boards.append(board_id)
 
-    if(len(set(boards)) != N_SENSORS):
-        raise ValueError(f"The last {N_SENSORS} recordings do not come from {N_SENSORS} different boards: {boards}")
+    # No check on board_id: it is the J-Link serial, the same for all the boards if they are downloaded with one J-Link.
+    # Two recordings of the same sensor are caught by the sensor_pos check above.
     if(not all(np.allclose(s, sources[0]) for s in sources)):
         raise ValueError(f"source_pos differs between the YAML files: {[s[:2].tolist() for s in sources]}")
 
