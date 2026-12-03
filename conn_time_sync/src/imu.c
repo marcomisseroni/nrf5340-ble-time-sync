@@ -237,6 +237,7 @@ static int connect_int1_to_capture(void)
 
 int imu_init(void)
 {
+    uint8_t test = rec_axes;
     k_work_queue_init(&queue);
     k_work_queue_start(&queue, ds_t_stack, K_THREAD_STACK_SIZEOF(ds_t_stack), 5, NULL);
     
