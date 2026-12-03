@@ -1,10 +1,12 @@
 import argparse
+import itertools
 import matplotlib.pyplot as plt
 import numpy as np
+import yaml
 
 from pathlib import Path
 
-import calc_vel as cv               # axes of a recording (common_axes)
+import calc_vel as cv               # axes of a recording (axis_names)
 import calc_vel_onset as cvo        # step detection (find_steps) and step window (PRE_S, POST_S)
 
 DATA_DIR = Path(__file__).resolve().parent / "data" / "raw"
@@ -15,14 +17,18 @@ SPEC_NPERSEG = 256                 # samples per spectrogram segment: ~34 ms lon
 SPEC_STEP = 64                     # spectrogram hop: a new column every ~8.5 ms (75 % overlap)
 
 
-def list_pairs() -> list:
+def board_label(path: Path) -> str:
     """
-    Returns the .npz files in DATA_DIR sorted by name (= by download time), grouped in pairs:
-    pair 0 = files 0 and 1, pair 1 = files 2 and 3, and so on.
-    It assumes the two boards of one recording are downloaded one after the other.
+    Short name of a recording for legends and titles: file name (download time) and, if the .yaml sidecar
+    written by download.py has it, the sensor position, e.g. "16-01-46 [0.0, 4.0]".
     """
-    files = sorted(DATA_DIR.glob("*.npz"))
-    return [(files[i], files[i + 1]) for i in range(0, len(files) - 1, 2)]
+    label = path.stem.split("_")[1]                         # <date>_<time>_<board_id>: keep the time
+    meta_path = path.with_suffix(".yaml")
+    if meta_path.exists():
+        meta = yaml.safe_load(meta_path.read_text()) or {}
+        if meta.get("sensor_pos"):
+            label += f" {meta['sensor_pos']}"
+    return label
 
 
 def load(path: Path) -> tuple:
@@ -119,59 +125,75 @@ def step_psd(x: np.ndarray, fs: float, peaks: np.ndarray) -> tuple:
 
 
 def main():
-    pairs = list_pairs()
-
-    parser = argparse.ArgumentParser(description="Plot the acceleration of a pair of recordings and their cross-correlation.")
-    parser.add_argument("index", type=int, help=f"index of the pair of files to plot (0 .. {len(pairs) - 1})")
+    parser = argparse.ArgumentParser(description="Plot all the recordings of one run together: acceleration, "
+                                                 "spectrogram, PSD of the steps and cross-correlation of every pair.")
+    parser.add_argument("run_dir", type=Path,
+                        help=f"folder of the run with the .npz files: a path, or a subfolder name of {DATA_DIR} (e.g. source00)")
     args = parser.parse_args()
 
-    if not (0 <= args.index < len(pairs)):
-        raise SystemExit(f"Error: index {args.index} out of range, there are {len(pairs)} pairs in {DATA_DIR}")
+    run_dir = args.run_dir
+    if not run_dir.is_dir() and (DATA_DIR / run_dir).is_dir():
+        run_dir = DATA_DIR / run_dir
+    if not run_dir.is_dir():
+        raise SystemExit(f"Error: folder {args.run_dir} not found (also not in {DATA_DIR})")
 
-    path_a, path_b = pairs[args.index]
-    print(f"A: {path_a.name}\nB: {path_b.name}")
-    t_a, acc_a = load(path_a)
-    t_b, acc_b = load(path_b)
-    acc_a, acc_b, axes = cv.common_axes(acc_a, acc_b)     # "XYZ", or "Z" if one of the two has only Z
+    paths = sorted(run_dir.glob("*.npz"))                   # sorted by name = by download time
+    if len(paths) < 2:
+        raise SystemExit(f"Error: {run_dir} has {len(paths)} .npz files, at least 2 are needed")
+
+    boards = []                                             # one (path, label, t, acc) per recording
+    for p in paths:
+        t, acc = load(p)
+        boards.append((p, board_label(p), t, acc))
+        print(f"{len(boards) - 1}: {p.name}  {boards[-1][1]}")
+
+    # Keep only the axes present in all the recordings: all 3 if every file has X, Y, Z, otherwise only Z.
+    axes = "XYZ" if all(cv.axis_names(b[3]) == "XYZ" for b in boards) else "Z"
+    boards = [(p, lab, t, acc[:, -len(axes):]) for p, lab, t, acc in boards]
     n_ax = len(axes)
+    n_b = len(boards)
+    title = f"{run_dir.name} ({n_b} boards)"
 
-    # Acceleration: one figure per axis, A and B together on the same central-clock time axis.
-    # t0 = first sample of the earlier recording, so the x axis starts near 0.
-    t0 = min(t_a[0], t_b[0])
-    fig, axs = plt.subplots(n_ax, 1, figsize=(12, 3 * n_ax), sharex=True, squeeze=False)
-    axs = axs[:, 0]
-    for i, ax in enumerate(axs):
-        ax.plot(t_a - t0, acc_a[:, i], linewidth=0.5, label=f"A: {path_a.stem}")
-        ax.plot(t_b - t0, acc_b[:, i], linewidth=0.5, label=f"B: {path_b.stem}", alpha=0.8)
-        ax.set_ylabel(f"acc {axes[i]} [g]")
-        ax.grid(True)
-        ax.legend(loc="upper right")
-    axs[-1].set_xlabel("time [s] (central clock, from the first sample)")
-    fig.suptitle(f"Pair {args.index}: start offset B - A = {(t_b[0] - t_a[0]) * 1e6:.1f} us")
+    # Acceleration: one row per board, one column per axis, same time axis (central clock) and same y scale,
+    # so the arrival of a step can be compared between the boards by looking down a column.
+    # t0 = first sample of the earliest recording, so the x axis starts near 0.
+    t0 = min(b[2][0] for b in boards)
+    fig, axs = plt.subplots(n_b, n_ax, figsize=(12 + 2 * (n_ax - 1), 2.2 * n_b), sharex=True, sharey=True, squeeze=False)
+    for k, (p, lab, t, acc) in enumerate(boards):
+        for i in range(n_ax):
+            ax = axs[k, i]
+            ax.plot(t - t0, acc[:, i], linewidth=0.5, color=f"C{k}")
+            ax.set_title(f"{k}: {lab}  acc {axes[i]}, start {(t[0] - t0) * 1e6:.1f} us", fontsize=9)
+            ax.grid(True)
+        axs[k, 0].set_ylabel("acc [g]")
+    for ax in axs[-1]:
+        ax.set_xlabel("time [s] (central clock, from the first sample)")
+    fig.suptitle(f"{title}: acceleration")
     fig.tight_layout()
 
-    # Spectrogram: rows = recorded axes (X, Y, Z or only Z), columns = A, B. Colour = ASD in dB re 1 ug/sqrt(Hz).
-    # Same colour scale in all panels, so A and B and the three axes can be compared directly.
+    # Spectrogram: one row per board, one column per axis. Colour = ASD in dB re 1 ug/sqrt(Hz).
+    # Same colour scale in all panels, so the boards and the axes can be compared directly.
     # Each file uses its own real sample rate, so the frequency axes are correct even if the ODRs differ.
     specs = []
-    for i in range(n_ax):
-        for t, acc in ((t_a, acc_a), (t_b, acc_b)):
+    for p, lab, t, acc in boards:
+        for i in range(n_ax):
             centers, f, psd = spectrogram(acc[:, i], 1 / np.mean(np.diff(t)), SPEC_NPERSEG, SPEC_STEP)
             specs.append((t[centers] - t0, f, 10 * np.log10(psd / 1e-12)))   # 1e-12 g^2/Hz = (1 ug)^2/Hz
     all_db = np.concatenate([s[2].ravel() for s in specs])
     vmin, vmax = np.percentile(all_db, 5), np.percentile(all_db, 99.9)
 
-    fig, axs = plt.subplots(n_ax, 2, figsize=(14, 3 * n_ax), sharex=True, sharey=True, squeeze=False)
-    for k, (tc, f, db) in enumerate(specs):
-        ax = axs[k // 2, k % 2]
+    fig, axs = plt.subplots(n_b, n_ax, figsize=(14 + 3 * (n_ax - 1), 2.5 * n_b), sharex=True, sharey=True, squeeze=False)
+    for j, (tc, f, db) in enumerate(specs):
+        k, i = divmod(j, n_ax)
+        ax = axs[k, i]
         mesh = ax.pcolormesh(tc, f, db.T, shading="nearest", vmin=vmin, vmax=vmax, cmap="viridis")
-        ax.set_title(f"{'A' if k % 2 == 0 else 'B'} {axes[k // 2]}: {(path_a if k % 2 == 0 else path_b).stem}", fontsize=9)
-        if k % 2 == 0:
+        ax.set_title(f"{k}: {boards[k][1]}  {axes[i]}", fontsize=9)
+        if i == 0:
             ax.set_ylabel("frequency [Hz]")
     for ax in axs[-1]:
         ax.set_xlabel("time [s] (central clock, from the first sample)")
     fig.colorbar(mesh, ax=axs, label="ASD [dB re 1 ug/sqrt(Hz)]")
-    fig.suptitle(f"Pair {args.index}: spectrogram ({SPEC_NPERSEG} samples per segment, hop {SPEC_STEP}, Hann)")
+    fig.suptitle(f"{title}: spectrogram ({SPEC_NPERSEG} samples per segment, hop {SPEC_STEP}, Hann)")
 
     # PSD of the steps: every recording has its own steps (detected on its axes with cvo.find_steps),
     # one PSD per step (psd_acf on the step window), then the average over the steps.
@@ -179,67 +201,70 @@ def main():
     # Right axis: cumulative energy of the average in % (integral of the PSD from 0 to f divided by the total),
     # so the frequency below which e.g. 90 % of the energy of a step lies can be read directly.
     steps = []
-    for t, acc in ((t_a, acc_a), (t_b, acc_b)):
+    for p, lab, t, acc in boards:
         fs = 1 / np.mean(np.diff(t))
         steps.append((fs, cvo.find_steps(acc, acc, fs)))
-    fig, axs = plt.subplots(n_ax, 1, figsize=(12, 3 * n_ax), sharex=True, squeeze=False)
+    fig, axs = plt.subplots(n_ax, 1, figsize=(12, 3.5 * n_ax), sharex=True, squeeze=False)
     axs = axs[:, 0]
     for i, ax in enumerate(axs):
         ax_cum = ax.twinx()
         ymax = 0                    # y limit from the averages only: the single steps have higher, narrower peaks
-        for k, ((t, acc, path), (fs, peaks)) in enumerate(zip(((t_a, acc_a, path_a), (t_b, acc_b, path_b)), steps)):
+        for k, ((p, lab, t, acc), (fs, peaks)) in enumerate(zip(boards, steps)):
             if(len(peaks) == 0):
                 continue
             f, psds, mean = step_psd(acc[:, i], fs, peaks)
             df = f[1] - f[0]
             # linear scale, every curve divided by its own total energy: % of the energy in 100 Hz around f.
             # This shows how the energy is distributed over frequency (a dB scale makes it look flat) and
-            # makes A and B comparable even if B is much weaker. Area under each curve = 100 % * (total / 100 Hz).
+            # makes the boards comparable even if one is much weaker. Area under each curve = 100 % * (total / 100 Hz).
             dens = lambda x: 1e4 * x / (np.sum(x) * df)
             for psd in psds:
-                ax.plot(f, dens(psd), color=f"C{k}", linewidth=0.3, alpha=0.3)
+                ax.plot(f, dens(psd), color=f"C{k}", linewidth=0.3, alpha=0.2)
             ymax = max(ymax, dens(mean).max())
-            ax.plot(f, dens(mean), color=f"C{k}", linewidth=1.5,
-                    label=f"{'A' if k == 0 else 'B'}: {path.stem}, {len(peaks)} steps")
+            ax.plot(f, dens(mean), color=f"C{k}", linewidth=1.5, label=f"{k}: {lab}, {len(peaks)} steps")
             cum = np.cumsum(mean)
             ax_cum.plot(f, 100 * cum / cum[-1], color=f"C{k}", linewidth=1.2, linestyle="--")
         ax.set_ylabel(f"{axes[i]}: energy [% per 100 Hz]")
-        ax.set_ylim(0, 1.2 * ymax)
+        ax.set_ylim(0, 1.2 * ymax if ymax > 0 else 1)
         ax_cum.set_ylabel("cumulative energy [%]")
         ax_cum.set_ylim(0, 100)
         ax.grid(True)
         ax_cum.legend(*ax.get_legend_handles_labels(), loc="upper right")     # on ax_cum, so it is drawn above the dashed lines
     axs[-1].set_xlabel("frequency [Hz]")
-    fig.suptitle(f"Pair {args.index}: PSD of the steps (FFT of the autocorrelation, window "
+    fig.suptitle(f"{title}: PSD of the steps (FFT of the autocorrelation, window "
                  f"[-{cvo.PRE_S * 1e3:.0f}, +{cvo.POST_S * 1e3:.0f}] ms around the peak, Hann), "
                  f"average over the steps (thick) and cumulative energy (dashed)", fontsize=10)
     fig.tight_layout()
 
-    # Cross-correlation: the two IMUs have different ODRs, so both signals are first linearly
-    # interpolated onto one uniform time grid that covers only the time interval present in both recordings.
-    t_start = max(t_a[0], t_b[0])
-    t_end = min(t_a[-1], t_b[-1])
+    # Cross-correlation of every pair of boards: the IMUs have different ODRs, so all the signals are first
+    # linearly interpolated onto one uniform time grid that covers only the time interval present in all recordings.
+    t_start = max(b[2][0] for b in boards)
+    t_end = min(b[2][-1] for b in boards)
     if t_end <= t_start:
-        raise SystemExit("Error: the two recordings do not overlap in time")
-    dt = (np.mean(np.diff(t_a)) + np.mean(np.diff(t_b))) / 2
+        raise SystemExit("Error: the recordings do not overlap in time")
+    dt = np.mean([np.mean(np.diff(b[2])) for b in boards])
     grid = np.arange(t_start, t_end, dt)
 
-    fig, axs = plt.subplots(n_ax, 1, figsize=(12, 3 * n_ax), sharex=True, squeeze=False)
-    axs = axs[:, 0]
-    for i, ax in enumerate(axs):
-        a = np.interp(grid, t_a, acc_a[:, i])
-        b = np.interp(grid, t_b, acc_b[:, i])
-        lags, r = cross_corr(a, b)
-        lag_ms = lags * dt * 1e3
-        k = np.argmax(np.abs(r))
-        ax.plot(lag_ms, r, linewidth=0.7)
-        ax.axvline(lag_ms[k], color="r", linestyle="--", linewidth=0.8)
-        ax.set_ylabel(f"xcorr {axes[i]}")
-        ax.set_title(f"{axes[i]}: peak r = {r[k]:.3f} at lag {lag_ms[k]:.3f} ms ({lags[k]} samples)")
-        ax.grid(True)
-        print(f"{axes[i]}: peak r = {r[k]:.3f} at lag {lag_ms[k]:.3f} ms")
-    axs[-1].set_xlabel("lag [ms] (positive = A delayed with respect to B)")
-    fig.suptitle(f"Pair {args.index}: cross-correlation A vs B, {len(grid)} samples, "
+    pairs = list(itertools.combinations(range(n_b), 2))
+    fig, axs = plt.subplots(len(pairs), n_ax, figsize=(12 + 2 * (n_ax - 1), 2.2 * len(pairs)),
+                            sharex=True, sharey=True, squeeze=False)
+    for row, (ka, kb) in enumerate(pairs):
+        for i in range(n_ax):
+            a = np.interp(grid, boards[ka][2], boards[ka][3][:, i])
+            b = np.interp(grid, boards[kb][2], boards[kb][3][:, i])
+            lags, r = cross_corr(a, b)
+            lag_ms = lags * dt * 1e3
+            j = np.argmax(np.abs(r))
+            ax = axs[row, i]
+            ax.plot(lag_ms, r, linewidth=0.7)
+            ax.axvline(lag_ms[j], color="r", linestyle="--", linewidth=0.8)
+            ax.set_title(f"{ka} vs {kb}, {axes[i]}: peak r = {r[j]:.3f} at lag {lag_ms[j]:.3f} ms", fontsize=9)
+            ax.grid(True)
+            print(f"{ka} vs {kb} {axes[i]}: peak r = {r[j]:.3f} at lag {lag_ms[j]:.3f} ms")
+        axs[row, 0].set_ylabel("xcorr")
+    for ax in axs[-1]:
+        ax.set_xlabel("lag [ms] (positive = first board delayed with respect to the second)")
+    fig.suptitle(f"{title}: cross-correlation of every pair, {len(grid)} samples, "
                  f"grid step {dt * 1e6:.2f} us, overlap {t_end - t_start:.3f} s")
     fig.tight_layout()
 
