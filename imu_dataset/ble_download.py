@@ -4,6 +4,7 @@ import yaml
 import struct
 import subprocess
 import sys
+import time
 
 from bleak import BleakScanner, BleakClient
 from datetime import datetime
@@ -11,14 +12,16 @@ from pathlib import Path
 from functools import partial
 from bleak.exc import BleakError
 from download import correct_tick_err
+from bleak.backends.characteristic import BleakGATTCharacteristic
 
 N_BOARDS = 4
-CONN_COUNT = 0
 BOARD_NAME = "sensei_node"
 CLOSING = False
+PROGRESS_STEP = 50_000      # print the received bytes of a board every PROGRESS_STEP bytes
+DATA_TIMEOUT_S = 200        # max wait for the data of all boards, counted from the start of the recording
 
-CMD_UUID = "aaa"    # to be updated
-DATA_UUID = "AAA"
+CMD_UUID = "a88278d3-7009-4bee-a6f8-e1dc3ff02b92"
+DATA_UUID = "a88278d4-7009-4bee-a6f8-e1dc3ff02b92"
 
 ROOT = Path(__file__).parent
 OUTPUT_DIR = ROOT / "data" / "raw"
@@ -47,46 +50,96 @@ class Board:
         self.expected_len = None
         self.done = asyncio.Event()
         self.reconnect_task = None
+        self.next_print = PROGRESS_STEP     # received bytes at which the next progress line is printed
+        self.t0 = 0.0                       # time.monotonic() when the command was sent to the central
 
-async def reconnect(board: Board) -> None:
+PENDING_PROMPT = None   # question the user is answering right now (None if the script is not waiting for input)
+
+async def ask(prompt: str) -> str:
+    """
+    input() that does not block the event loop. While it waits, the prompt is stored in PENDING_PROMPT,
+    so messages printed meanwhile (e.g. reconnections) can print the question again below them.
+    """
+    global PENDING_PROMPT
+    PENDING_PROMPT = prompt
+    try:
+        return await asyncio.to_thread(input, prompt)
+    finally:
+        PENDING_PROMPT = None
+
+def reprint_prompt() -> None:
+    """
+    Print again the question the user is answering, after a message printed while the script waits for input.
+    """
+    if(PENDING_PROMPT is not None):
+        print(PENDING_PROMPT, end="", flush=True)
+
+async def reconnect(boards: dict, board: Board) -> None:
     """
     Function called by disconnect_callback to reconnect the board.
+    It uses a NEW BleakClient: reusing the old one and calling start_notify() again keeps the old
+    subscription too, and then every notification arrives twice (corrupted data).
+    It connects only while the board advertises BOARD_NAME: a peripheral advertises it only when it is
+    connected to the central, so the PC never takes the place of the central link.
     """
-    if(not CLOSING):
-        res = None
-        print("Starting reconnect procedure")
-        while(True):
+    if(CLOSING):
+        return
+    print(f"Board {board.address} disconnected, starting reconnect procedure")
+    reprint_prompt()
+    while(not CLOSING):
+        device = await BleakScanner.find_device_by_filter(
+            lambda d, adv: d.address == board.address and adv.local_name == BOARD_NAME, timeout=10.0)
+        if(device is None):
+            continue
+        client = BleakClient(device, disconnected_callback=partial(disconnect_callback, boards))
+        try:
+            await client.connect()
+            board.client = client
+            await client.start_notify(DATA_UUID, partial(notify_callback, board))
+        except (BleakError, TimeoutError):
             try:
-                while(res is None):
-                    res = await BleakScanner.find_device_by_address(board.address, timeout=10.0)
-                await board.client.connect()
-                await board.client.start_notify(DATA_UUID, partial(notify_callback, board))
+                await client.disconnect()
             except (BleakError, TimeoutError):
-                await asyncio.sleep(2)
-                continue
-            break
-        print("Reconnection completed")
+                pass
+            await asyncio.sleep(2)
+            continue
+        print(f"Board {board.address} reconnected")
+        reprint_prompt()
+        return
 
 def disconnect_callback(boards: dict, client_obj: BleakClient) -> None:
     """
     Callback called on disconnection.
     """
-    board = boards[client_obj.address]
-    board.reconnect_task = asyncio.create_task(reconnect(board))
-    print(client_obj)
+    board = boards.get(client_obj.address)
+    if(board is None):
+        print(f"Board {client_obj.address} disconnected before being registered")
+        return
+    # Ignore an old client (replaced by reconnect()) or a client that failed during reconnect():
+    # only the disconnection of the current client starts a new reconnection.
+    if(client_obj is not board.client):
+        return
+    if(board.reconnect_task is not None and not board.reconnect_task.done()):
+        return
 
-def notify_callback(board: Board,char: str, data: bytearray) -> None:
+    board.reconnect_task = asyncio.create_task(reconnect(boards, board))
+
+def notify_callback(board: Board, char: BleakGATTCharacteristic, data: bytearray) -> None:
     """
     Callback for each packet received.
     """
     board.rx.extend(data)
+    if(len(board.rx) >= board.next_print):
+        print(f"{board.address}: {len(board.rx)} bytes received, {time.monotonic() - board.t0:.1f} s after the command")
+        board.next_print += PROGRESS_STEP
     if(board.expected_len is None):
         if(len(board.rx) < 9):  # 9: 0 -> uint8 rec_axes, 1-4 -> uint32 saved_samples (little endian), 5-8 -> uint32 saved_ts (little endian)
             return
         rec_axes, saved_samples, saved_ts = struct.unpack_from('<BII', board.rx, 0)
         board.expected_len = 9 + saved_samples * rec_axes * 2 + saved_ts * 8
-    if(len(board.rx) >= board.expected_len):
-            board.done.set()
+    if(len(board.rx) >= board.expected_len and not board.done.is_set()):
+        print(f"{board.address}: all {len(board.rx)} bytes received, {time.monotonic() - board.t0:.1f} s after the command")
+        board.done.set()
 
 async def init() -> dict:
     """
@@ -103,7 +156,15 @@ async def init() -> dict:
 
     for d in devs:
         client = BleakClient(d, disconnected_callback=partial(disconnect_callback, boards))
-        await client.connect()
+        while(True):
+            try:
+                await client.connect()
+            except (BleakError, TimeoutError):
+                print(f"Error connecting the board: {d.address}, retrying")
+                await asyncio.sleep(2)
+                continue
+            if(client.is_connected): break
+            print(f"Board {d.address} disconnected right after connecting, retrying")
         cmd_char = client.services.get_characteristic(CMD_UUID)
         is_central = False
         if(cmd_char is not None):
@@ -121,6 +182,8 @@ async def schedule_rec(start_time: int, boards: dict) -> None:
 
     payload = struct.pack('<I', start_time * 1000)
     await boards[central_addr].client.write_gatt_char(CMD_UUID, payload, response=True)
+    for b in boards.values():
+        b.t0 = time.monotonic()
 
 def collect_measurements(board) -> tuple[np.ndarray, np.ndarray]:
     """
@@ -218,7 +281,7 @@ async def main():
             while(True):
                 print(f"Board address: {b.address}")
                 print(f"Central: {b.is_central}")
-                qd = await asyncio.to_thread(input, "Quadrant of the board:")
+                qd = await ask("Quadrant of the board: ")
                 try:
                     qd = int(qd)
                 except ValueError:
@@ -238,8 +301,7 @@ async def main():
 
         while(True):
             disconnected = False
-            print("Enter how many second will pass before starting the next recording:")
-            start_time = await asyncio.to_thread(input)
+            start_time = await ask("Seconds before the next recording starts (q to quit): ")
             try:
                 start_time = int(start_time)
             except ValueError:
@@ -247,11 +309,9 @@ async def main():
                     break
                 print("The start time must be an integer")
                 continue
-            
-            print(f"The next recording will start in {start_time} seconds")
 
             while(True):
-                source_pos = parse_xy(await asyncio.to_thread(input, "Enter the source position x, y [m]: "))
+                source_pos = parse_xy(await ask("Enter the source position x, y [m]: "))
                 if(source_pos is not None):
                     break
                 print("Error: the source position must be two numbers, e.g. 1.5, 2.5")
@@ -260,6 +320,7 @@ async def main():
                 b.rx = bytearray()
                 b.expected_len = None
                 b.done.clear()
+                b.next_print = PROGRESS_STEP
                 if(not b.client.is_connected):
                     print(f"The board {b.address} is not connected")
                     disconnected = True 
@@ -267,17 +328,31 @@ async def main():
             if(disconnected):
                 continue
 
+            print(f"The next recording will start in {start_time} seconds")
             await schedule_rec(start_time, boards)
 
+            # One deadline for all boards: the boards send in parallel, so every board gets the same total time
+            deadline = time.monotonic() + start_time + DATA_TIMEOUT_S
             missing = False
             for b in boards.values():
+                if(b.done.is_set()):    # already complete: wait_for with an expired deadline would fail even then
+                    continue
                 try:
-                    await asyncio.wait_for(b.done.wait(), timeout=start_time + 55)
+                    await asyncio.wait_for(b.done.wait(), timeout=max(0.0, deadline - time.monotonic()))
                 except TimeoutError:
-                    print(f"Board {b.address} data not received")
+                    print(f"Board {b.address} data not received: {len(b.rx)} / {b.expected_len} bytes")
                     missing = True
 
             if(missing):
+                continue
+
+            while(True):
+                answer = (await ask("Save this recording? [y/n]: ")).strip().lower()
+                if(answer in ("y", "n")):
+                    break
+                print("Error: answer y or n")
+            if(answer == "n"):
+                print("Recording discarded")
                 continue
 
             run_dir = save_recording(boards, source_pos)
