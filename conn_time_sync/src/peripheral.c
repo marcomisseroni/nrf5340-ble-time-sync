@@ -23,9 +23,10 @@ static const struct bt_data ad[] = {
 
 static atomic_t last_timed_action_in_use;
 static struct timed_action last_timed_action;
-static bool dataset_rec_set = false;
+static uint64_t last_start_rec_time = 0;
 static int64_t offset_us;
 static struct k_spinlock offset_lock;
+static struct bt_conn *central_conn = NULL;
 
 static uint32_t conn_interval_us_get(const struct bt_conn *conn)
 {
@@ -82,6 +83,17 @@ static void adv_start(void)
 	printk("Advertising started\n");
 }
 
+static void update_adv(void) 
+{
+	bt_le_adv_stop();
+	if(central_conn == NULL) {
+		adv_start();
+	}
+	else if(pc_link_get_conn() == NULL) {
+		pc_adv_start();
+	}
+}
+
 static void connected(struct bt_conn *conn, uint8_t err)
 {
 	char addr[BT_ADDR_LE_STR_LEN];
@@ -91,11 +103,19 @@ static void connected(struct bt_conn *conn, uint8_t err)
 	if (err) {
 		printk("Failed to connect to %s 0x%02x %s\n", addr, err, bt_hci_err_to_str(err));
 
-		adv_start();
+		update_adv();
 		return;
 	}
 
-	printk("Connected: %s\n", addr);
+	if(central_conn == NULL) {
+		central_conn = bt_conn_ref(conn);
+		printk("Central connected\n");
+	}
+	else {
+		pc_link_set_conn(conn);
+		printk("PC connected\n");
+	}
+	update_adv();
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
@@ -106,7 +126,14 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 
 	printk("Disconnected: %s, reason 0x%02x %s\n", addr, reason, bt_hci_err_to_str(reason));
 
-	adv_start();
+	if(conn == central_conn) {
+		bt_conn_unref(central_conn);
+		central_conn = NULL;
+	}
+	else if(conn == pc_link_get_conn()) {
+		pc_link_clear_conn();
+	}
+	update_adv();
 }
 
 static struct bt_conn_cb conn_callbacks = {
@@ -157,6 +184,11 @@ static bool on_vs_evt(struct net_buf_simple *buf)
 		return true;
 	}
 
+	if(conn != central_conn) {
+		bt_conn_unref(conn);
+		return true;
+	}
+
 	uint32_t conn_interval_us = conn_interval_us_get(conn);
 
 	bt_conn_unref(conn);
@@ -192,7 +224,7 @@ static bool on_vs_evt(struct net_buf_simple *buf)
 		timed_led_toggle_trigger_at(last_timed_action.led_value, trigger_time_local);
 	}
 	
-	if(last_timed_action.start_rec_time_available && !dataset_rec_set) {
+	if(last_timed_action.start_rec_time_available && last_timed_action.start_rec_time_us_central_clock != last_start_rec_time) {
 		uint64_t begin_dataset_rec_time = central_timestamp_to_local_clock(
 			last_timed_action.start_rec_time_us_central_clock,
 			conn_interval_us,
@@ -200,13 +232,25 @@ static bool on_vs_evt(struct net_buf_simple *buf)
 			evt->anchor_point_us,
 			last_timed_action.anchor_point_event_counter,
 			evt->event_counter);
-		if(begin_dataset_rec_time < controller_time_us_get()) {
+		/* Read the time once: with two reads, the second one can be later than
+		 * begin_dataset_rec_time and the uint64_t difference wraps to a huge delay.
+		 */
+		uint64_t now_us = controller_time_us_get();
+		/* Signed difference: begin_dataset_rec_time is "negative" (wrapped) when an old start time is
+		 * converted on a board that started recently, and an unsigned compare would not catch it.
+		 */
+		int64_t delay_us = (int64_t)(begin_dataset_rec_time - now_us);
+
+		if(delay_us < 0) {
 			printk("Error: dataset recording should have started in the past\n");
 		}
 		else {
-			dataset_rec_schedule(K_MSEC((begin_dataset_rec_time - controller_time_us_get()) / 1000), last_timed_action.rec_duration_s);
-			dataset_rec_set = true;
+			uint64_t delay_ms = (uint64_t)delay_us / 1000;
+
+			printk("Recording scheduled in %llu ms\n", delay_ms);
+			dataset_rec_schedule(delay_ms, last_timed_action.rec_duration_s);
 		}
+		last_start_rec_time = last_timed_action.start_rec_time_us_central_clock;
 	}
 
 	atomic_clear_bit(&last_timed_action_in_use, 0);
@@ -217,12 +261,6 @@ static bool on_vs_evt(struct net_buf_simple *buf)
 void peripheral_start(void)
 {
 	int err;
-
-	err = bt_enable(NULL);
-	if (err) {
-		printk("Bluetooth init failed (err %d)\n", err);
-		return;
-	}
 
 	err = bt_hci_register_vnd_evt_cb(on_vs_evt);
 	if (err) {

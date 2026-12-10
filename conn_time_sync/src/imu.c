@@ -29,6 +29,7 @@
 #define ODR_HZ 7680
 #define REC_SAMPLES (REC_DURATION_S * ODR_HZ)
 #define MARGIN 10 // Margin to add to REC_TS_DIM
+#define MAX_REC_DELAY_MS 600000 // 10 min: a longer delay before a recording is a calculation error
 #define REC_TS_DIM (REC_SAMPLES / 128 + MARGIN) // We get 1 timestamp every time the interrupt on INT1 is raised, so one every 128 sample (set in the registres)
 
 /* GPIOTE instance that handles the INT1 pin, and INT1 as absolute pin number
@@ -43,8 +44,8 @@ static const struct i2c_dt_spec i2c_dev = I2C_DT_SPEC_GET(DT_NODELABEL(imu));
 static const struct gpio_dt_spec int1_gpio = GPIO_DT_SPEC_GET(DT_NODELABEL(imu), int1_gpios);
 static struct gpio_callback int1_cb;
 static uint8_t buf[BUF_DIM];
-static uint32_t saved_samples;
-static uint32_t tot_samples_to_save; 
+uint32_t saved_samples;	// not static: read by pc_link.c to send the recording to the PC
+static uint32_t tot_samples_to_save;
 volatile int16_t rec_buf[REC_SAMPLES * REC_AXES];
 volatile uint64_t rec_ts[REC_TS_DIM];
 volatile uint32_t saved_ts;
@@ -131,6 +132,7 @@ static void read_fifo(struct k_work *work) {
             if(err) {
                 printk("Error turning the LED off: %d\n", err);
             }
+            pc_link_send_data();
             return;
         }
     }
@@ -354,7 +356,6 @@ int imu_init(void)
 
     int16_t read_val = (int16_t)(raw[1] << 8 | raw[0]);
 
-    printk("Read test value from IMU: %d\n", read_val);
     printk("IMU successfully initialized!\n");
     return 0;
 }
@@ -404,11 +405,21 @@ static void dataset_rec_work(struct k_work *work)
 }
 K_WORK_DELAYABLE_DEFINE(start_dataset_recording, dataset_rec_work);
 
-void dataset_rec_schedule(k_timeout_t delay, uint64_t duration_s) 
+void dataset_rec_schedule(uint64_t delay_ms, uint64_t duration_s)
 {
     int err;
+
+    /* A delay this long is always a calculation error: refuse it, otherwise the work
+     * stays pending (practically forever) and the board silently never records.
+     */
+    if(delay_ms > MAX_REC_DELAY_MS) {
+        printk("Error: recording delay %llu ms is too long, recording not scheduled\n", delay_ms);
+        return;
+    }
+
     rec_duration_s = duration_s;
-    err = k_work_schedule_for_queue(&queue, &start_dataset_recording, delay);
+    /* reschedule (not schedule): a new start time always replaces a pending one */
+    err = k_work_reschedule_for_queue(&queue, &start_dataset_recording, K_MSEC(delay_ms));
     if(err < 0) {
         printk("Error scheduling the work for dataset recording\n");
     }

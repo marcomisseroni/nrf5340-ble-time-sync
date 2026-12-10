@@ -5,13 +5,29 @@
  */
 
 #include <zephyr/kernel.h>
+#include <zephyr/bluetooth/bluetooth.h>
+#include <zephyr/bluetooth/addr.h>
 #include <SEGGER_RTT.h>
 #include "conn_time_sync.h"
 
+static bt_addr_le_t addrs;
+static size_t count = 1;
+static char addrs_str[BT_ADDR_LE_STR_LEN];
+
 int main(void)
 {
+	int err = bt_enable(NULL);
+	if (err) {
+		printk("Bluetooth init failed (err %d)\n", err);
+		return 1;
+	}
+
+	bt_id_get(&addrs, &count);
+	bt_addr_le_to_str(&addrs, addrs_str, sizeof(addrs_str));
+	printk("Address of the board: %s\n", addrs_str);
+
 	char role;
-	int err = imu_init();
+	err = imu_init();
 	if(err) {
 		printk("Error initializing the IMU: %d\n", err);
 		return 1;

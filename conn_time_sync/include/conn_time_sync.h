@@ -33,8 +33,32 @@
 #define BT_UUID_TIMED_ACTION_CHAR \
 	BT_UUID_DECLARE_128(BT_UUID_TIMED_ACTION_CHAR_VAL)
 
+/** @brief Data service UUID */
+#define BT_UUID_DATA_SERVICE_VAL \
+	BT_UUID_128_ENCODE(0xA88278D2, 0x7009, 0x4BEE, 0xA6F8, 0xE1DC3FF02B92)
+#define BT_UUID_DATA_SERVICE \
+	BT_UUID_DECLARE_128(BT_UUID_DATA_SERVICE_VAL)
+
+/** @brief Data characteristic UUID */
+#define BT_UUID_DATA_CHAR_VAL \
+	BT_UUID_128_ENCODE(0xA88278D4, 0x7009, 0x4BEE, 0xA6F8, 0xE1DC3FF02B92)
+#define BT_UUID_DATA_CHAR \
+	BT_UUID_DECLARE_128(BT_UUID_DATA_CHAR_VAL)
+
+/** @brief Command service UUID */
+#define BT_UUID_COMMAND_SERVICE_VAL \
+	BT_UUID_128_ENCODE(0xA88278D5, 0x7009, 0x4BEE, 0xA6F8, 0xE1DC3FF02B92)
+#define BT_UUID_COMMAND_SERVICE \
+	BT_UUID_DECLARE_128(BT_UUID_COMMAND_SERVICE_VAL)
+
+/** @brief Command characteristic UUID */
+#define BT_UUID_COMMAND_CHAR_VAL \
+	BT_UUID_128_ENCODE(0xA88278D3, 0x7009, 0x4BEE, 0xA6F8, 0xE1DC3FF02B92)
+#define BT_UUID_COMMAND_CHAR \
+	BT_UUID_DECLARE_128(BT_UUID_COMMAND_CHAR_VAL)
+
+
 // Countdown time to start the dataset collection and duration of the dataset collection
-#define COUNTDOWN_TIME_MS 30000
 #define REC_DURATION_3AX_S 8   // duration with 3 axes, the one that fits in the RAM buffer
 #define RECORD_XY 0             // 1 = save X, Y and Z, 0 = save only Z (3 x longer recording in the same buffer)
 
@@ -199,10 +223,13 @@ int imu_init(void);
  * The recording runs on the dedicated work queue started by imu_init(),
  * so it does not block the system work queue.
  *
- * @param delay Delay before the recording starts.
+ * A new call replaces a recording that is still pending. A delay longer than
+ * 10 min is refused (error printed), because it can only come from a calculation error.
+ *
+ * @param delay_ms Delay before the recording starts, in ms.
  * @param duration_s Duration of the recording, in seconds.
  */
-void dataset_rec_schedule(k_timeout_t delay, uint64_t duration_s);
+void dataset_rec_schedule(uint64_t delay_ms, uint64_t duration_s);
 
 /** @brief Convert a local controller time to the central controller time.
  *
@@ -240,6 +267,43 @@ int led_on(void);
  * @return Negative error code from the I2C API if a register write fails.
  */
 int led_off(void);
+
+struct bt_conn;
+
+/** @brief Start the connectable advertising used by the PC (device name "sensei_node").
+ *
+ * Used by both roles. It must not be called while another advertising is running.
+ */
+void pc_adv_start(void);
+
+/** @brief Store the connection to the PC.
+ *
+ * Takes a reference on @p conn (bt_conn_ref), so the pointer stays valid until pc_link_clear_conn().
+ *
+ * @param conn Connection to the PC, as received in the connected() callback.
+ */
+void pc_link_set_conn(struct bt_conn *conn);
+
+/** @brief Forget the connection to the PC.
+ *
+ * Releases the reference taken by pc_link_set_conn() and sets the stored connection to NULL.
+ * It does nothing if no PC connection is stored.
+ */
+void pc_link_clear_conn(void);
+
+/** @brief Get the connection to the PC.
+ *
+ * @return The stored connection, or NULL if the PC is not connected. No reference is taken.
+ */
+struct bt_conn *pc_link_get_conn(void);
+
+/** @brief Send the last recording to the PC.
+ *
+ * Called at the end of a recording. It only wakes up the send thread in pc_link.c (it never blocks),
+ * so it can be called from the IMU work queue. The thread sends header + rec_buf + rec_ts as
+ * notifications of the data characteristic, if the PC is connected and subscribed.
+ */
+void pc_link_send_data(void);
 
 #endif
 

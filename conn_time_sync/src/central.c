@@ -11,6 +11,7 @@
 #include <bluetooth/services/nus.h>
 #include "conn_time_sync.h"
 #include <bluetooth/hci_vs_sdc.h>
+#include <zephyr/sys/byteorder.h>
 
 /* Connection interval, in units of 1.25 ms (BT_LE_CONN_PARAM's own units).
  * Change only this to sweep the sync frequency; everything below derives
@@ -65,6 +66,33 @@ static struct {
 	struct timed_action timed_action_msg;
 	struct bt_gatt_discover_params discovery_params;
 } conn_state[CONFIG_BT_MAX_CONN];
+
+static ssize_t pc_cmd_received(struct bt_conn *conn, const struct bt_gatt_attr *attr, const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
+{
+	if(len != 4) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+	}
+    uint32_t delay_ms = sys_get_le32(buf);
+    printk("Delay received: %u\n", delay_ms);
+
+	dataset_rec_schedule(delay_ms, REC_DURATION_S);
+	begin_dataset_rec_time = controller_time_us_get() + delay_ms * 1000;
+	for(int i = 0; i < CONFIG_BT_MAX_CONN; ++i) {
+		conn_state[i].timed_action_msg.start_rec_time_us_central_clock = begin_dataset_rec_time;
+		conn_state[i].timed_action_msg.rec_duration_s = REC_DURATION_S;
+		conn_state[i].timed_action_msg.start_rec_time_available = true;
+	}
+
+    return len;
+}
+
+static struct bt_gatt_attr pc_cmd_attrs[] = {
+    BT_GATT_PRIMARY_SERVICE(BT_UUID_COMMAND_SERVICE),
+    BT_GATT_CHARACTERISTIC(BT_UUID_COMMAND_CHAR,
+        BT_GATT_CHRC_WRITE,
+        BT_GATT_PERM_WRITE, NULL, pc_cmd_received, NULL),
+};
+static struct bt_gatt_service pc_cmd_service = BT_GATT_SERVICE(pc_cmd_attrs);
 
 static void send_timestamp_to_peripheral(struct bt_conn *conn, void *data)
 {
@@ -231,9 +259,28 @@ static void connected(struct bt_conn *conn, uint8_t err)
 		return;
 	}
 
+	struct bt_conn_info info;
+	int err_code = bt_conn_get_info(conn, &info);
+
+	if(err_code) {
+		printk("Error reading connection info\n");
+		return;
+	}
+
+	if(info.role == BT_CONN_ROLE_PERIPHERAL) {
+		pc_link_set_conn(conn);
+		printk("Connection enstablished between central and pc\n");
+		return;
+	}
+
 	printk("Connected: %s\n", addr);
 
 	uint8_t conn_index = bt_conn_index(conn);
+
+	/* Start from a clean state: pc_cmd_received() writes the start time also into the free
+	 * entries, and a peripheral that connects later must not receive that old start time.
+	 */
+	memset(&conn_state[conn_index], 0, sizeof(conn_state[0]));
 
 	conn_state[conn_index].discovery_params.uuid = timed_char_uuid;
 	conn_state[conn_index].discovery_params.func = on_service_discover;
@@ -246,25 +293,22 @@ static void connected(struct bt_conn *conn, uint8_t err)
 		printk("Discovery failed, %d\n", err);
 	}
 
-	const uint8_t peripheral_conn_count = 1;
+	const uint8_t peripheral_conn_count = 2;
 
 	conn_count++;
 	if (conn_count < CONFIG_BT_MAX_CONN - peripheral_conn_count) {
 		scan_start();
 	}
-
-	// Calculate when the recording will start and schedule a work
-	if(conn_count == 1) {
-		dataset_rec_schedule(K_MSEC(COUNTDOWN_TIME_MS), REC_DURATION_S);
-		begin_dataset_rec_time = controller_time_us_get() + COUNTDOWN_TIME_MS * 1000;
-	}
-	conn_state[conn_index].timed_action_msg.start_rec_time_us_central_clock = begin_dataset_rec_time;
-	conn_state[conn_index].timed_action_msg.rec_duration_s = REC_DURATION_S;
-	conn_state[conn_index].timed_action_msg.start_rec_time_available = true;
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
+	if(conn == pc_link_get_conn()) {
+		pc_link_clear_conn();
+		printk("Connection with the PC lost, reason 0x%02x %s\n", reason, bt_hci_err_to_str(reason));
+		pc_adv_start();
+		return;
+	}
 	char addr[BT_ADDR_LE_STR_LEN];
 
 	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
@@ -278,7 +322,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	/* Reset state */
 	memset(&conn_state[conn_index], 0, sizeof(conn_state[0]));
 
-	if (conn_count < CONFIG_BT_MAX_CONN - 1) {
+	if (conn_count < CONFIG_BT_MAX_CONN - 2) {
 		scan_start();
 	}
 }
@@ -343,15 +387,7 @@ static bool on_vs_evt(struct net_buf_simple *buf)
 
 void central_start(void)
 {
-	int err;
-
-	err = bt_enable(NULL);
-	if (err) {
-		printk("Bluetooth init failed (err %d)\n", err);
-		return;
-	}
-
-	err = bt_hci_register_vnd_evt_cb(on_vs_evt);
+	int err = bt_hci_register_vnd_evt_cb(on_vs_evt);
 	if (err) {
 		printk("Failed to register HCI VS callback\n");
 		return;
@@ -373,7 +409,11 @@ void central_start(void)
 	
 	conn_state[0].timed_action_msg.start_rec_time_available = false;
 
+	bt_gatt_service_register(&pc_cmd_service);
+
 	scan_start();
+
+	pc_adv_start();
 
 	k_work_schedule(&timestamp_send_work, K_MSEC(LED_TOGGLE_PERIOD_MS));
 }
