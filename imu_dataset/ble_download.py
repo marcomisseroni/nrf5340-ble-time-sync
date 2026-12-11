@@ -1,6 +1,7 @@
 import asyncio
 import numpy as np
 import yaml
+import matplotlib.pyplot as plt
 import struct
 import subprocess
 import sys
@@ -18,14 +19,15 @@ N_BOARDS = 4
 BOARD_NAME = "sensei_node"
 CLOSING = False
 PROGRESS_STEP = 50_000      # print the received bytes of a board every PROGRESS_STEP bytes
-DATA_TIMEOUT_S = 200        # max wait for the data of all boards, counted from the start of the recording
+SAT_LSB = 32760             # |raw| >= SAT_LSB counts as saturated (+-2 g full scale, max seen 32764)
+DATA_TIMEOUT_S = 200       # max wait for the data of all boards, counted from the start of the recording
 
 CMD_UUID = "a88278d3-7009-4bee-a6f8-e1dc3ff02b92"
 DATA_UUID = "a88278d4-7009-4bee-a6f8-e1dc3ff02b92"
 
 ROOT = Path(__file__).parent
-OUTPUT_DIR = ROOT / "data" / "raw"
-TEST_SET_NAME = "nn_test"   # every recording is appended to localization_algorithms/data/measured/<TEST_SET_NAME>/
+OUTPUT_DIR = ROOT / "data" / "raw" / "hammer"
+TEST_SET_NAME = "nn_test_hammer"  # every recording is appended to localization_algorithms/data/measured/<TEST_SET_NAME>/
 
 # Sensor position [x, y] in m of each quadrant (sensors on the corners of a 4 m x 4 m square)
 QUADRANT_POS = {
@@ -256,6 +258,53 @@ def add_to_test_set(run_dir: Path) -> None:
     if(result.returncode != 0):
         print(f"Warning: generate_test_set.py failed, {run_dir} is not in the test set {TEST_SET_NAME}")
 
+def plot_recording(boards: dict) -> None:
+    """
+    Plot the Z axis (in g, mean removed) of every board, one subplot per board, time in s on the central clock.
+    The time of each sample is interpolated from the INT1 timestamps (timestamp k <-> sample (k+1)*128 - 1).
+    The window does not block: it stays open while the script asks whether to save the recording.
+    """
+
+    LSB_TO_G = 0.061e-3     # +-2 g full scale
+    data = []
+    for b in sorted(boards.values(), key=lambda b: b.quadrant):
+        rec_buf, rec_ts = collect_measurements(b)
+        z = (rec_buf[:, -1] - rec_buf[:, -1].mean()) * LSB_TO_G
+        ts = correct_tick_err(rec_ts).astype(np.float64) * 1e-9
+        idx = (np.arange(len(ts)) + 1) * 128 - 1
+        n = np.arange(len(z))
+        # linear time axis from the first to the last timestamp, also used before/after them
+        slope = (ts[-1] - ts[0]) / (idx[-1] - idx[0])
+        t = ts[0] + (n - idx[0]) * slope
+        inside = (n >= idx[0]) & (n <= idx[-1])
+        t[inside] = np.interp(n[inside], idx, ts)
+        data.append((b, t, z))
+        n_sat = int(np.sum(np.abs(rec_buf[:, -1].astype(int)) >= SAT_LSB))
+        print(f"Q{b.quadrant} {b.address}: peak |Z| = {np.abs(z).max():.4f} g"
+              f"{f', SATURATED ({n_sat} samples)' if n_sat else ''}")
+
+    t0 = min(t[0] for _, t, _ in data)
+    # own Y scale per board: the board next to the source is ~10x larger than the others
+    fig, axs = plt.subplots(len(data), 1, sharex=True, figsize=(12, 8))
+    for ax, (b, t, z) in zip(np.atleast_1d(axs), data):
+        ax.plot(t - t0, z, linewidth=0.5)
+        ax.set_ylabel(f"Q{b.quadrant} Z [g]")
+        ax.set_title(f"{b.address}{' (central)' if b.is_central else ''}", fontsize=9)
+        ax.grid(True)
+    np.atleast_1d(axs)[-1].set_xlabel("Time [s]")
+    fig.tight_layout()
+    plt.show(block=False)
+
+async def pump_gui() -> None:
+    """
+    Keep the plot window alive while the script waits for input(). The GUI (Tk) runs in the main thread
+    together with the asyncio loop: without this task nobody processes its events and the window stays white.
+    """
+    while(plt.get_fignums()):
+        for num in plt.get_fignums():
+            plt.figure(num).canvas.flush_events()
+        await asyncio.sleep(0.05)
+
 def central_check(boards: dict) -> int:
     """
     Check if we have exactly 1 central.
@@ -346,11 +395,16 @@ async def main():
             if(missing):
                 continue
 
+            plot_recording(boards)
+            gui_task = asyncio.create_task(pump_gui())
+
             while(True):
                 answer = (await ask("Save this recording? [y/n]: ")).strip().lower()
                 if(answer in ("y", "n")):
                     break
                 print("Error: answer y or n")
+            plt.close("all")
+            gui_task.cancel()
             if(answer == "n"):
                 print("Recording discarded")
                 continue

@@ -97,15 +97,19 @@ def sample_times(ts: np.ndarray, n: int) -> np.ndarray:
     """
     Time in s (central clock) of every one of the n samples. Timestamp k belongs to sample (k + 1) * COUNTER_BDR - 1:
     between two timestamps the time is interpolated linearly, before the first and after the last one it is
-    extrapolated with a linear fit of all the timestamps (real ODR of this IMU).
+    extrapolated with the slope of a linear fit of all the timestamps (real ODR of this IMU), starting from the
+    first / last timestamp. The fit line itself is not used there: the timestamps wander up to ~150 us around it,
+    more than one sample period (~135 us), and the time would then go backwards at the first timestamp.
     """
     idx = (np.arange(len(ts)) + 1) * COUNTER_BDR - 1
     ts_rel = (ts - ts[0]).astype(np.float64)                 # relative to ts[0], small values for the fit
-    slope, intercept = np.polyfit(idx, ts_rel, 1)            # ns per sample
-    all_idx = np.arange(n)
-    t = all_idx * slope + intercept                          # fit, used outside the timestamps
-    inside = (all_idx >= idx[0]) & (all_idx <= idx[-1])
-    t[inside] = np.interp(all_idx[inside], idx, ts_rel)
+    slope = np.polyfit(idx, ts_rel, 1)[0]                    # ns per sample
+    all_idx = np.arange(n).astype(np.float64)
+    t = np.interp(all_idx, idx, ts_rel)                      # inside the timestamps
+    before = all_idx < idx[0]
+    after = all_idx > idx[-1]
+    t[before] = ts_rel[0] + (all_idx[before] - idx[0]) * slope
+    t[after] = ts_rel[-1] + (all_idx[after] - idx[-1]) * slope
     return (t + float(ts[0])) * 1e-9
 
 

@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "imu_dataset" / "data"
 RAW_DIR = DATA_DIR / "raw"          # recordings downloaded by download.py (.npz + .yaml)
-WAV_DIR = DATA_DIR / "wav"          # single steps for the simulator, written by generate_wav.py
+WAV_DIR = DATA_DIR / "wav" / "steps"  # single steps for the simulator, written by generate_wav.py
 SPEED_DIR = DATA_DIR / "speed"
 SIM_DIR = ROOT.parent / "localization_algorithms" / "sim"       # simulator repo, next to this repo
 SIM_SPEED_DIR = SIM_DIR / "speed"                               # copy of the speed files, read by the simulator
