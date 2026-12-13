@@ -5,9 +5,9 @@ import numpy as np
 import yaml
 
 from pathlib import Path
+from scipy import signal
 
 import calc_vel as cv               # axes of a recording (axis_names)
-import calc_vel_onset as cvo        # step detection (find_steps) and step window (PRE_S, POST_S)
 
 DATA_DIR = Path(__file__).resolve().parent / "data" / "raw"
 
@@ -15,6 +15,12 @@ COUNTER_BDR = 128                  # samples between two timestamps, must match 
 SENSITIVITY_G_PER_LSB = 0.061e-3   # LSM6DSV16BX at +-2 g (datasheet: 0.061 mg/LSB)
 SPEC_NPERSEG = 256                 # samples per spectrogram segment: ~34 ms long, ~29 Hz resolution
 SPEC_STEP = 64                     # spectrogram hop: a new column every ~8.5 ms (75 % overlap)
+PRE_S = 0.02                       # step window: [peak - 20 ms, peak + 40 ms]
+POST_S = 0.04
+SEG_S = 0.3                        # peaks closer than this to the start or the end of the recording are dropped
+HP_CUTOFF = 80                     # Hz, high-pass used only for step detection
+K_DET = 12                         # a step is a peak above K_DET * noise sigma
+STEP_DIST_S = 0.3                  # minimum distance between two steps
 
 
 def board_label(path: Path) -> str:
@@ -29,6 +35,28 @@ def board_label(path: Path) -> str:
         if meta.get("sensor_pos"):
             label += f" {meta['sensor_pos']}"
     return label
+
+
+def find_steps(acc1: np.ndarray, acc2: np.ndarray, fs: float) -> np.ndarray:
+    """
+    Step detection on both sensors and all the recorded axes.
+    - high-pass at HP_CUTOFF, to remove offset and slow movements
+    - noise sigma of every axis = median(|a|) / 0.6745 (for Gaussian noise median(|a|) = 0.6745 sigma;
+      the steps are short, so they do not change the median)
+    - a step is a peak where at least one axis of one sensor is above K_DET * sigma, at least STEP_DIST_S apart
+    Peaks closer than SEG_S to the start or to the end are dropped, too close to the edges
+    (this also drops the start-up spike in the first samples).
+    Returns the sample indices of the steps.
+    """
+    sos = signal.butter(4, HP_CUTOFF, "highpass", fs=fs, output="sos")
+    snr = np.zeros(len(acc1))
+    for acc in (acc1, acc2):
+        h = np.abs(signal.sosfiltfilt(sos, acc, axis=0))
+        sigma = np.median(h, axis=0) / 0.6745
+        snr = np.maximum(snr, (h / sigma).max(axis=1))
+    peaks, _ = signal.find_peaks(snr, height=K_DET, distance=int(STEP_DIST_S * fs))
+    seg = int(SEG_S * fs)
+    return peaks[(peaks >= seg) & (peaks < len(acc1) - seg)]
 
 
 def load(path: Path) -> tuple:
@@ -109,13 +137,13 @@ def psd_acf(x: np.ndarray, fs: float, window: bool = False) -> tuple:
 
 def step_psd(x: np.ndarray, fs: float, peaks: np.ndarray) -> tuple:
     """
-    PSD of every step: x cut on [peak - cvo.PRE_S, peak + cvo.POST_S] (same window used for the speed
-    estimate in calc_vel_onset.py, so most of the reflections in the tail are left out), Hann window, psd_acf.
+    PSD of every step: x cut on [peak - PRE_S, peak + POST_S] (short,
+    so most of the reflections in the tail are left out), Hann window, psd_acf.
     Averaging the steps reduces the scatter of the estimate: the std of one bin goes down by sqrt(number of steps).
     Returns (f, psds, mean): psds = 2D array (steps x frequencies), mean = average over the steps.
     """
-    pre = int(cvo.PRE_S * fs)
-    post = int(cvo.POST_S * fs)
+    pre = int(PRE_S * fs)
+    post = int(POST_S * fs)
     psds = []
     for p in peaks:
         f, psd = psd_acf(x[p - pre : p + post + 1], fs, window=True)
@@ -195,7 +223,7 @@ def main():
     fig.colorbar(mesh, ax=axs, label="ASD [dB re 1 ug/sqrt(Hz)]")
     fig.suptitle(f"{title}: spectrogram ({SPEC_NPERSEG} samples per segment, hop {SPEC_STEP}, Hann)")
 
-    # PSD of the steps: every recording has its own steps (detected on its axes with cvo.find_steps),
+    # PSD of the steps: every recording has its own steps (detected on its axes with find_steps),
     # one PSD per step (psd_acf on the step window), then the average over the steps.
     # Left axis: PSD normalized to the total energy, linear, thin lines = single steps, thick line = average.
     # Right axis: cumulative energy of the average in % (integral of the PSD from 0 to f divided by the total),
@@ -203,7 +231,7 @@ def main():
     steps = []
     for p, lab, t, acc in boards:
         fs = 1 / np.mean(np.diff(t))
-        steps.append((fs, cvo.find_steps(acc, acc, fs)))
+        steps.append((fs, find_steps(acc, acc, fs)))
     fig, axs = plt.subplots(n_ax, 1, figsize=(12, 3.5 * n_ax), sharex=True, squeeze=False)
     axs = axs[:, 0]
     for i, ax in enumerate(axs):
@@ -232,7 +260,7 @@ def main():
         ax_cum.legend(*ax.get_legend_handles_labels(), loc="upper right")     # on ax_cum, so it is drawn above the dashed lines
     axs[-1].set_xlabel("frequency [Hz]")
     fig.suptitle(f"{title}: PSD of the steps (FFT of the autocorrelation, window "
-                 f"[-{cvo.PRE_S * 1e3:.0f}, +{cvo.POST_S * 1e3:.0f}] ms around the peak, Hann), "
+                 f"[-{PRE_S * 1e3:.0f}, +{POST_S * 1e3:.0f}] ms around the peak, Hann), "
                  f"average over the steps (thick) and cumulative energy (dashed)", fontsize=10)
     fig.tight_layout()
 

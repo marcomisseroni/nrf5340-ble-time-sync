@@ -26,7 +26,7 @@ FADE_IN_S = 0.005           # s of half Hann fade-in at the start of the WAV
 FADE_OUT_S = 0.03           # s of half Hann fade-out after the end of the step: after it the WAV ends, so the noise
                             # of the IMU after the step is not part of the source signal of the simulator
 
-# Step detection, same rule as calc_vel_onset.py but on one sensor only
+# Step detection, same rule as find_steps in plots.py but on one sensor only
 HP_CUTOFF = 80              # Hz, high-pass used only for the detection
 K_DET = 12                  # a step is a peak above K_DET * noise sigma
 STEP_DIST_S = 0.3           # s, minimum distance between two steps
