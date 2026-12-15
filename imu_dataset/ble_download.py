@@ -21,6 +21,9 @@ CLOSING = False
 PROGRESS_STEP = 50_000      # print the received bytes of a board every PROGRESS_STEP bytes
 SAT_LSB = 32760             # |raw| >= SAT_LSB counts as saturated (+-2 g full scale, max seen 32764)
 DATA_TIMEOUT_S = 200       # max wait for the data of all boards, counted from the start of the recording
+REC_DURATION_3_AX_S = 3    # must be equal to the same var in conn_time_sync.h
+FS = 7680
+EXP_SAMPLES = REC_DURATION_3_AX_S * FS * 3
 
 CMD_UUID = "a88278d3-7009-4bee-a6f8-e1dc3ff02b92"
 DATA_UUID = "a88278d4-7009-4bee-a6f8-e1dc3ff02b92"
@@ -196,7 +199,7 @@ def collect_measurements(board) -> tuple[np.ndarray, np.ndarray]:
     rec_ts = np.frombuffer(board.rx, dtype='<u8', count=saved_ts, offset=9+saved_samples*rec_axes*2)
     rec_buf = rec_buf.reshape(saved_samples, rec_axes)
 
-    if(saved_samples * rec_axes != 184320):
+    if(saved_samples * rec_axes != EXP_SAMPLES):
         print(f"Warning: the board: {board.address} sent an unexpected number of samples")
 
     return rec_buf, rec_ts
