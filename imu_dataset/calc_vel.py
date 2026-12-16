@@ -56,9 +56,11 @@ def mirror(files: list[Path], dst: Path) -> None:
     print(f"{len(files)} files copied to {dst}")
 
 def read_distance(args: argparse.Namespace) -> float:
+    """
+    Distance between the two sensors in m, from the "distance" field of the .yaml of if1 or, if empty there, of if2.
+    """
     if1 = args.if1
     if2 = args.if2
-    odir = args.odir
     yaml1 = if1.with_suffix(".yaml")
     yaml2 = if2.with_suffix(".yaml")
     with open(yaml1, "r") as f:
@@ -71,7 +73,7 @@ def read_distance(args: argparse.Namespace) -> float:
         distance = yaml_dict1["distance"]
     else:
         distance = yaml_dict2["distance"]
-    return distance
+    return float(distance)
 
 def axis_names(acc: np.ndarray) -> str:
     """
@@ -151,7 +153,9 @@ def acc_interp(acc_y1: np.ndarray, acc_y2: np.ndarray, ts1: np.ndarray, ts2: np.
 
 def find_step(acc_y1: np.ndarray, acc_y2: np.ndarray, ts1: np.ndarray, fs: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Find a step in both recordings to compute the wavelet transform only on that window.
+    Find the strongest peak of acc_y1 (ignoring the first and last 0.1 s) and cut the window
+    [peak - 20 ms, peak + 40 ms] from both signals (same indices: acc_y2 is already on the time grid of acc_y1),
+    to compute the wavelet transform only on that window. Returns (window1, window2, ts_step).
     """
     margin = int(0.1 * fs)
     max_idx = np.argmax(abs(acc_y1[margin:-margin])) + margin
@@ -167,7 +171,7 @@ def plot_wavelet(coefs1: np.ndarray, coefs2: np.ndarray, ts_step: np.ndarray, fr
     Scalograms of the two step windows, in the same style as the spectrogram in plots.py:
     rows = sensor 1, sensor 2 (shared time axis, so the delay between them is visible), colour = |CWT coefficient| in dB (20 * log10), viridis.
     Same colour scale in both panels (5th to 99.9th percentile of all values), so they can be compared directly.
-    The figure is shown by the plt.show() in plot_vel (or in the error branch of main).
+    The figure is shown by the plt.show() in plot_vel.
     """
     t_ms = (ts_step - ts_step[0]) * 1e-6
     dbs = [20 * np.log10(np.abs(c) + 1e-20) for c in (coefs1, coefs2)]   # + 1e-20 avoids log10(0)
@@ -237,7 +241,7 @@ def main() -> None:
     plot_wavelet(coefs_wv_w1, coefs_wv_w2, ts_step, f1)
 
     time_lags = np.zeros(N_SCALES)
-    distance = float(read_distance(args))
+    distance = read_distance(args)
     max_lag = distance / V_MIN
 
     for i in range(N_SCALES):

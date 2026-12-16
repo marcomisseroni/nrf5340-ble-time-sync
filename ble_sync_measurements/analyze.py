@@ -8,7 +8,7 @@ from scipy import stats
 
 from pathlib import Path
 
-# Parse the arguments: just the directory containing the data is required
+# Parse the arguments: the directory containing the data and N of the connection interval
 parser = argparse.ArgumentParser(description="Analyze the data recorded using the logic analyzer")
 parser.add_argument("dir", type=Path, help="Directory containing the data to analyze")
 parser.add_argument("n", type=int, help="Number of unit of the connection interval (CI = n * 1.25ms)")
@@ -23,7 +23,7 @@ channels = [c for c in df.columns if c.startswith("Channel")]
 for ch in channels:
     df[f"{ch} edge"] = (df[ch].diff().abs() == 1).astype(int)
 
-# Channel of each board (API index, see instructions.md). The central is the
+# Channel of each board (API index, see conf.py). The central is the
 # time reference; the peripherals are every other recorded channel listed in
 # conf.py, so the script adapts to however many boards (2, 3, 4...) were
 # captured instead of assuming a fixed count

@@ -58,7 +58,7 @@ def last_recordings(raw_dir: Path) -> list[Path]:
     return files
 
 
-def parse_pos(value, key: str, path: Path) -> np.ndarray:
+def parse_pos(value: str | list | None, key: str, path: Path) -> np.ndarray:
     """
     Position written in the YAML as [x, y] or [x, y, z] (or the string "x, y"), in m.
     Returns (x, y, Z): the height is always Z, as in the simulation.
@@ -166,7 +166,8 @@ def main() -> None:
         sources.append(source_pos)
         boards.append(board_id)
 
-    # No check on board_id: it is the J-Link serial, the same for all the boards if they are downloaded with one J-Link.
+    # No check on board_id: with download.py it is the J-Link serial, the same for all the boards if they are
+    # downloaded with one J-Link (with ble_download.py it is the BLE address).
     # Two recordings of the same sensor are caught by the sensor_pos check above.
     if(not all(np.allclose(s, sources[0]) for s in sources)):
         raise ValueError(f"source_pos differs between the YAML files: {[s[:2].tolist() for s in sources]}")

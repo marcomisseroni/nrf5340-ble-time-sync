@@ -26,7 +26,7 @@ STEP_DIST_S = 0.3                  # minimum distance between two steps
 def board_label(path: Path) -> str:
     """
     Short name of a recording for legends and titles: file name (download time) and, if the .yaml sidecar
-    written by download.py has it, the sensor position, e.g. "16-01-46 [0.0, 4.0]".
+    written by download.py / ble_download.py has it, the sensor position, e.g. "16-01-46 [0.0, 4.0]".
     """
     label = path.stem.split("_")[1]                         # <date>_<time>_<board_id>: keep the time
     meta_path = path.with_suffix(".yaml")
@@ -39,7 +39,7 @@ def board_label(path: Path) -> str:
 
 def find_steps(acc1: np.ndarray, acc2: np.ndarray, fs: float) -> np.ndarray:
     """
-    Step detection on both sensors and all the recorded axes.
+    Step detection on two sensors (or one: pass the same array twice) and all the recorded axes.
     - high-pass at HP_CUTOFF, to remove offset and slow movements
     - noise sigma of every axis = median(|a|) / 0.6745 (for Gaussian noise median(|a|) = 0.6745 sigma;
       the steps are short, so they do not change the median)
@@ -59,7 +59,7 @@ def find_steps(acc1: np.ndarray, acc2: np.ndarray, fs: float) -> np.ndarray:
     return peaks[(peaks >= seg) & (peaks < len(acc1) - seg)]
 
 
-def load(path: Path) -> tuple:
+def load(path: Path) -> tuple[np.ndarray, np.ndarray]:
     """
     Loads one recording. Returns (t, acc_g):
     t is the time of every sample in s (central clock), from a linear fit of the timestamps vs sample index,
@@ -78,7 +78,7 @@ def load(path: Path) -> tuple:
     return t, acc_g
 
 
-def spectrogram(x: np.ndarray, fs: float, nperseg: int, step: int) -> tuple:
+def spectrogram(x: np.ndarray, fs: float, nperseg: int, step: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Cuts x (mean removed) into segments of nperseg samples, one every step samples, applies a Hann window
     to each one and computes its one-sided power spectral density.
@@ -95,7 +95,7 @@ def spectrogram(x: np.ndarray, fs: float, nperseg: int, step: int) -> tuple:
     return starts + nperseg // 2, f, psd
 
 
-def cross_corr(a: np.ndarray, b: np.ndarray) -> tuple:
+def cross_corr(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """
     Normalized cross-correlation of two signals with the same length and the same sample times.
     Returns (lags, r): r[k] = sum_i a[i + k] * b[i] / (N * std_a * std_b), lags from -(N-1) to N-1 samples.
@@ -112,7 +112,7 @@ def cross_corr(a: np.ndarray, b: np.ndarray) -> tuple:
     return lags, r
 
 
-def psd_acf(x: np.ndarray, fs: float, window: bool = False) -> tuple:
+def psd_acf(x: np.ndarray, fs: float, window: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """
     One-sided PSD of x (mean removed) as the Fourier transform of its autocorrelation (Wiener-Khinchin).
     - optional Hann window on x (for short segments, so the sharp cut at the edges does not spread energy)
@@ -135,7 +135,7 @@ def psd_acf(x: np.ndarray, fs: float, window: bool = False) -> tuple:
     return f, np.maximum(psd, 0)                           # rounding can give tiny negative values
 
 
-def step_psd(x: np.ndarray, fs: float, peaks: np.ndarray) -> tuple:
+def step_psd(x: np.ndarray, fs: float, peaks: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     PSD of every step: x cut on [peak - PRE_S, peak + POST_S] (short,
     so most of the reflections in the tail are left out), Hann window, psd_acf.
@@ -152,7 +152,7 @@ def step_psd(x: np.ndarray, fs: float, peaks: np.ndarray) -> tuple:
     return f, psds, psds.mean(axis=0)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description="Plot all the recordings of one run together: acceleration, "
                                                  "spectrogram, PSD of the steps and cross-correlation of every pair.")
     parser.add_argument("run_dir", type=Path,

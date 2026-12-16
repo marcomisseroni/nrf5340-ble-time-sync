@@ -58,8 +58,8 @@
 	BT_UUID_DECLARE_128(BT_UUID_COMMAND_CHAR_VAL)
 
 
-// Countdown time to start the dataset collection and duration of the dataset collection
-#define REC_DURATION_3AX_S 8   // duration with 3 axes, the one that fits in the RAM buffer
+// Duration of the dataset collection and axes saved
+#define REC_DURATION_3AX_S 3   // duration with 3 axes, the one that fits in the RAM buffer
 #define RECORD_XY 0             // 1 = save X, Y and Z, 0 = save only Z (3 x longer recording in the same buffer)
 
 #if RECORD_XY
@@ -204,17 +204,22 @@ void timed_led_toggle_trigger_at(uint8_t value, uint32_t timestamp_us);
 /** @brief Initialize the IMU (LSM6DSV16BXTR) and the dataset recording work queue.
  *
  * Starts the work queue that runs the dataset recording, checks that the I2C
- * bus is ready and that WHO_AM_I matches, then configures the accelerometer
- * (CTRL3: BDU and IF_INC, CTRL8: full scale, CTRL1: ODR and operating mode,
- * written last because it powers the accelerometer on). Each written register
- * is read back to verify its content.
+ * bus is ready, recovers it (SDA can be held low after a reset during a
+ * transfer) and checks WHO_AM_I. Then it configures the INT1 GPIO with its
+ * callback and connects INT1 through DPPI to the RTC0/TIMER0 capture tasks
+ * (sample timestamps). Finally it configures the IMU: CTRL3 (BDU, IF_INC),
+ * CTRL4 (pulsed interrupts), CTRL8 (full scale), FIFO_CTRL3 (accel batch
+ * rate), COUNTER_BDR_REG1/2 (interrupt every 128 samples), INT1_CTRL
+ * (COUNTER_BDR on INT1), FIFO_CTRL4 (continuous mode) and CTRL1 (ODR and
+ * operating mode, written last because it powers the accelerometer on).
+ * Each written register is read back to verify its content.
  *
  * Must be called before dataset_rec_schedule(), in both roles.
  *
  * @return 0 on success.
- * @return Negative error code from the I2C API if a register access fails.
- * @return 1 if the I2C bus is not ready, WHO_AM_I does not match, or a
- *         register read back does not match the written value.
+ * @return Negative error code from the I2C, GPIO or nrfx API if an access fails.
+ * @return 1 if the I2C bus or the INT1 GPIO is not ready, WHO_AM_I does not
+ *         match, or a register read back does not match the written value.
  */
 int imu_init(void);
 
@@ -245,7 +250,7 @@ uint64_t local_to_central_ns(uint64_t local_ns);
 /** @brief Initialize the RGB led controller (IS31FL3194).
  *
  * @return 0 on success.
- * @return Negative error code from the I2C API if a register access fails or if it fails to configure the led enable gpio as output and initilize it in high state.
+ * @return Negative error code from the I2C API if a register access fails or if it fails to configure the led enable gpio as output and initialize it in high state.
  * @return 1 if the I2C bus is not ready, WHO_AM_I does not match, or the led enable gpio is not ready.
  */
 int led_init(void);

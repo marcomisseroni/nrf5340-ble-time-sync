@@ -76,7 +76,7 @@ static ssize_t pc_cmd_received(struct bt_conn *conn, const struct bt_gatt_attr *
     printk("Delay received: %u\n", delay_ms);
 
 	dataset_rec_schedule(delay_ms, REC_DURATION_S);
-	begin_dataset_rec_time = controller_time_us_get() + delay_ms * 1000;
+	begin_dataset_rec_time = controller_time_us_get() + (uint64_t)delay_ms * 1000;
 	for(int i = 0; i < CONFIG_BT_MAX_CONN; ++i) {
 		conn_state[i].timed_action_msg.start_rec_time_us_central_clock = begin_dataset_rec_time;
 		conn_state[i].timed_action_msg.rec_duration_s = REC_DURATION_S;

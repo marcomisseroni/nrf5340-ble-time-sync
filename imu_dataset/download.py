@@ -31,10 +31,10 @@ def read_board_id() -> str:
         raise RuntimeError("More than one board detected")
     return lines[0]
 
-def find_symbols() -> dict:
+def find_symbols() -> dict[str, int]:
     """
-    Finds the firmware variables rec_buf, saved_samples, rec_ts and saved_ts in the ELF file (nm -S).
-    Returns a dict with the addresses of all four (keys *_addr) and the size in bytes of
+    Finds the firmware variables rec_buf, saved_samples, rec_ts, saved_ts and rec_axes in the ELF file (nm -S).
+    Returns a dict with the addresses of all five (keys *_addr) and the size in bytes of
     the two buffers (rec_buf_dim, rec_ts_dim).
     """
     out = subprocess.run([NM_PATH, "-S", ELF_FILE_PATH], capture_output=True, text=True, check=True).stdout.splitlines()
@@ -98,7 +98,7 @@ def find_symbols() -> dict:
 
     return res
 
-def read_memory(board_id: str, addr: int, n_byte: int, width: int) -> list:
+def read_memory(board_id: str, addr: int, n_byte: int, width: int) -> list[int]:
     """
     Read the RAM of the selected board at the address addr.
     n_byte is the total data read from memory in byte.
@@ -118,6 +118,8 @@ def correct_tick_err(buf_ts: np.ndarray) -> np.ndarray:
     This procedure is necessary since it happens sometimes that the interrupt of the "ready samples" of
     the IMU on INT1 is raised when TIMER overflows and the PPI is incrementing RTC so the samples gets a
     wrong timestamp, off just 1 tick.
+    buf_ts is modified in place (and also returned): if it is a view of another buffer, that buffer changes too.
+    Calling it again on already corrected timestamps changes nothing.
     """
 
     median = np.median(np.diff(buf_ts))
@@ -171,7 +173,7 @@ def plots(data: np.ndarray, ts: np.ndarray) -> None:
     fig.tight_layout()
     plt.show()
 
-def main():
+def main() -> None:
     board_id = read_board_id()
     syms = find_symbols()
     saved_samples = read_memory(board_id, syms["saved_samples_addr"], 4, 32) # 4 byte is the dim of the var, equal to 32 bit, the type is: uint32_t

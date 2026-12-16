@@ -43,18 +43,18 @@ ARRAY_CENTER_POS = [2.0, 2.0]
 
 class Board:
     """
-    Class that hold important info about each board
+    State of one board: BLE client, role, quadrant and the bytes received in the last recording.
     """
 
     def __init__(self, is_central: bool, client: BleakClient, address: str) -> None:
-        self.quadrant = None
+        self.quadrant: int | None = None   # 1-4, asked to the user in main()
         self.address = address
         self.client = client
         self.is_central = is_central
         self.rx = bytearray()
-        self.expected_len = None
+        self.expected_len: int | None = None   # total bytes of the recording, known after the 9-byte header
         self.done = asyncio.Event()
-        self.reconnect_task = None
+        self.reconnect_task: asyncio.Task | None = None
         self.next_print = PROGRESS_STEP     # received bytes at which the next progress line is printed
         self.t0 = 0.0                       # time.monotonic() when the command was sent to the central
 
@@ -79,7 +79,7 @@ def reprint_prompt() -> None:
     if(PENDING_PROMPT is not None):
         print(PENDING_PROMPT, end="", flush=True)
 
-async def reconnect(boards: dict, board: Board) -> None:
+async def reconnect(boards: dict[str, Board], board: Board) -> None:
     """
     Function called by disconnect_callback to reconnect the board.
     It uses a NEW BleakClient: reusing the old one and calling start_notify() again keeps the old
@@ -112,7 +112,7 @@ async def reconnect(boards: dict, board: Board) -> None:
         reprint_prompt()
         return
 
-def disconnect_callback(boards: dict, client_obj: BleakClient) -> None:
+def disconnect_callback(boards: dict[str, Board], client_obj: BleakClient) -> None:
     """
     Callback called on disconnection.
     """
@@ -146,9 +146,10 @@ def notify_callback(board: Board, char: BleakGATTCharacteristic, data: bytearray
         print(f"{board.address}: all {len(board.rx)} bytes received, {time.monotonic() - board.t0:.1f} s after the command")
         board.done.set()
 
-async def init() -> dict:
+async def init() -> dict[str, Board]:
     """
-    Connect the computer to the boards. It waits untill all boards are connected.
+    Connect the computer to the boards. It waits until all boards are connected.
+    Returns the boards, keyed by BLE address.
     """
     boards = {}
     devs = []
@@ -178,9 +179,10 @@ async def init() -> dict:
         await client.start_notify(DATA_UUID, partial(notify_callback, boards[d.address]))
     return boards
 
-async def schedule_rec(start_time: int, boards: dict) -> None:
+async def schedule_rec(start_time: int, boards: dict[str, Board]) -> None:
     """
-    Send details for the next recording to the central.
+    Send the delay of the next recording (start_time in s, sent in ms) to the central and reset the
+    progress timer t0 of every board.
     """
     for b in boards.values():
         if(b.is_central): central_addr = b.address
@@ -190,9 +192,11 @@ async def schedule_rec(start_time: int, boards: dict) -> None:
     for b in boards.values():
         b.t0 = time.monotonic()
 
-def collect_measurements(board) -> tuple[np.ndarray, np.ndarray]:
+def collect_measurements(board: Board) -> tuple[np.ndarray, np.ndarray]:
     """
-    Given a connection download the recorded data.
+    Parse the bytes already received in board.rx (header + rec_buf + rec_ts), nothing is downloaded here.
+    Returns (rec_buf, rec_ts): rec_buf int16 (saved_samples, rec_axes), rec_ts uint64 in ns (central clock).
+    Both are views of board.rx, not copies.
     """
     rec_axes, saved_samples, saved_ts = struct.unpack_from('<BII', board.rx, 0)
     rec_buf = np.frombuffer(board.rx, dtype='<i2', count=saved_samples*rec_axes, offset=9)
@@ -204,7 +208,7 @@ def collect_measurements(board) -> tuple[np.ndarray, np.ndarray]:
 
     return rec_buf, rec_ts
 
-def parse_xy(text: str) -> list | None:
+def parse_xy(text: str) -> list[float] | None:
     """
     Parse a position written as "x, y" (or "x y") in m. Returns [x, y] as floats, or None if the text is not valid.
     """
@@ -216,9 +220,10 @@ def parse_xy(text: str) -> list | None:
     except ValueError:
         return None
 
-def save_recording(boards: dict, source_pos: list) -> Path:
+def save_recording(boards: dict[str, Board], source_pos: list[float]) -> Path:
     """
-    Save one .npz + one .yaml per board in OUTPUT_DIR/<date>/, same format as download.py.
+    Save one .npz + one .yaml per board in OUTPUT_DIR/<date>_<time>/, same format as download.py.
+    Returns the folder of the recording.
     The board_id in the file name and in the YAML is the BLE address of the board.
     """
     dt = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
@@ -261,7 +266,7 @@ def add_to_test_set(run_dir: Path) -> None:
     if(result.returncode != 0):
         print(f"Warning: generate_test_set.py failed, {run_dir} is not in the test set {TEST_SET_NAME}")
 
-def plot_recording(boards: dict) -> None:
+def plot_recording(boards: dict[str, Board]) -> None:
     """
     Plot the Z axis (in g, mean removed) of every board, one subplot per board, time in s on the central clock.
     The time of each sample is interpolated from the INT1 timestamps (timestamp k <-> sample (k+1)*128 - 1).
@@ -308,16 +313,16 @@ async def pump_gui() -> None:
             plt.figure(num).canvas.flush_events()
         await asyncio.sleep(0.05)
 
-def central_check(boards: dict) -> int:
+def central_check(boards: dict[str, Board]) -> int:
     """
-    Check if we have exactly 1 central.
+    Number of boards that expose the command characteristic (central). main() requires exactly 1.
     """
     central_count = 0
     for b in boards.values():
         if(b.is_central): central_count += 1
     return central_count
 
-async def main():
+async def main() -> None:
 
     global CLOSING
     boards = await init()

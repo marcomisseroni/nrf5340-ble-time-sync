@@ -23,15 +23,15 @@ when exiting the scope.
 
 with automation.Manager.connect(port=10430) as manager:
     '''
-    Configure the capturing device to record on digital channels 3, 5 and 7
-    with a sampling rate of 4 MSa/s, and logic level of 3.0V.
+    Configure the capturing device to record on the digital channels
+    and at the sampling rate set in conf.py.
     '''
     device_configuration = automation.LogicDeviceConfiguration(
         enabled_digital_channels=conf.digital_channels,
         digital_sample_rate=conf.sampling_rate,
     )
 
-    # Record 5 seconds of data before stopping the capture
+    # Record --duration seconds of data before stopping the capture
     capture_configuration = automation.CaptureConfiguration(
         capture_mode=automation.TimedCaptureMode(duration_seconds=args.duration)
     )
@@ -53,7 +53,7 @@ with automation.Manager.connect(port=10430) as manager:
             capture_configuration=capture_configuration) as capture:
 
         # Wait until the capture has finished
-        # This will take about 5 seconds because we are using a timed capture mode
+        # This takes --duration seconds because we are using a timed capture mode
         capture.wait()
 
         # Store output in a timestamped directory
