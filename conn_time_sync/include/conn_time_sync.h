@@ -310,6 +310,8 @@ struct bt_conn *pc_link_get_conn(void);
  */
 void pc_link_send_data(void);
 
+int gap9_power_on(void);
+
 #endif
 
 /**

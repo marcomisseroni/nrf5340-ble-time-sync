@@ -61,7 +61,15 @@
 	};
 };
 
+// P1.15 is the SCK of spi4 of DK and P0.20 is the TX of uart0: used on SENSEI for GAP9
+&spi4 { status = "disabled"; };
+&uart0 { status = "disabled"; };
 
-
+/ {
+	zephyr,user {
+		gap9-pwr-gpios = <&gpio1 15 GPIO_ACTIVE_HIGH>;
+		gap9-spi-sel-gpios = <&gpio0 20 GPIO_ACTIVE_HIGH>;
+	};
+};
 
 

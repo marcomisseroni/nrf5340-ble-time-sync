@@ -16,7 +16,11 @@ static char addrs_str[BT_ADDR_LE_STR_LEN];
 
 int main(void)
 {
-	int err = bt_enable(NULL);
+	int err = gap9_power_on();
+	if(err) {
+		printk("Error powering on GAP9: %d\n", err);
+	}
+	err = bt_enable(NULL);
 	if (err) {
 		printk("Bluetooth init failed (err %d)\n", err);
 		return 1;

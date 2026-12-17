@@ -239,7 +239,6 @@ static int connect_int1_to_capture(void)
 
 int imu_init(void)
 {
-    uint8_t test = rec_axes;
     k_work_queue_init(&queue);
     k_work_queue_start(&queue, ds_t_stack, K_THREAD_STACK_SIZEOF(ds_t_stack), 5, NULL);
     
@@ -353,8 +352,6 @@ int imu_init(void)
         printk("Error reading the data of the IMU from 0x%02x. Error: %d\n", OUTZ_L_A, err);
         return err;
     }
-
-    int16_t read_val = (int16_t)(raw[1] << 8 | raw[0]);
 
     printk("IMU successfully initialized!\n");
     return 0;
